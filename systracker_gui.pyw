@@ -285,6 +285,126 @@ class Card(tk.Frame):
         self._set_label(i, self.lines[i], text, fg)
 
 
+def get_work_area():
+    """Return usable screen work area (left, top, right, bottom) excluding the Windows taskbar."""
+    try:
+        rect = (ctypes.c_long * 4)()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+            return rect[0], rect[1], rect[2], rect[3]
+    except Exception:
+        pass
+    return None
+
+
+def badge_temp_color(v):
+    return "#6ccb5f" if v < 60 else WARN if v < 80 else CRIT
+
+
+def badge_pct_color(v):
+    return "#4cc2ff" if v < 50 else WARN if v < 80 else CRIT
+
+
+class MiniWidget(tk.Toplevel):
+    """Compact always-on-top bottom-right widget (like Core Temp / desktop bar).
+
+    Draggable, click ↗ (or double-click) to open the main window, ✕ to close.
+    """
+
+    def __init__(self, root, on_open, on_close):
+        super().__init__(root)
+        self._on_open = on_open
+        self._on_close = on_close
+        self._drag = (0, 0)
+        self._placed = False
+        self._cache = {}
+
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg=BORDER)
+
+        inner = tk.Frame(self, bg="#1f2024", padx=10, pady=5)
+        inner.pack(padx=1, pady=1)
+
+        self._lbls = {}
+        items = [
+            ("cpu_h", "CPU", SUB, (FONT, 8, "bold")),
+            ("cpu_v", "—", FG, (FONT, 9, "bold")),
+            ("sep1", "│", "#3d3d3d", (FONT, 9)),
+            ("ram_h", "RAM", SUB, (FONT, 8, "bold")),
+            ("ram_v", "—", FG, (FONT, 9, "bold")),
+            ("sep2", "│", "#3d3d3d", (FONT, 9)),
+            ("gpu_h", "GPU", SUB, (FONT, 8, "bold")),
+            ("gpu_v", "—", FG, (FONT, 9, "bold")),
+        ]
+        for key, text, fg, font in items:
+            lbl = tk.Label(inner, text=text, bg="#1f2024", fg=fg, font=font)
+            lbl.pack(side="left", padx=(0 if key.startswith("sep") else 3, 2))
+            self._lbls[key] = lbl
+            lbl.bind("<ButtonPress-1>", self._start_drag)
+            lbl.bind("<B1-Motion>", self._do_drag)
+            lbl.bind("<Double-1>", lambda e: self._on_open())
+
+        open_btn = tk.Label(inner, text="↗", bg="#1f2024", fg=SUB, font=(FONT, 9), cursor="hand2", padx=4)
+        open_btn.pack(side="left", padx=(6, 0))
+        open_btn.bind("<Button-1>", lambda e: self._on_open())
+        open_btn.bind("<Enter>", lambda e: open_btn.config(fg=FG))
+        open_btn.bind("<Leave>", lambda e: open_btn.config(fg=SUB))
+
+        close_btn = tk.Label(inner, text="✕", bg="#1f2024", fg=SUB, font=(FONT, 8), cursor="hand2", padx=3)
+        close_btn.pack(side="left")
+        close_btn.bind("<Button-1>", lambda e: self._on_close())
+        close_btn.bind("<Enter>", lambda e: close_btn.config(fg=CRIT))
+        close_btn.bind("<Leave>", lambda e: close_btn.config(fg=SUB))
+
+        inner.bind("<ButtonPress-1>", self._start_drag)
+        inner.bind("<B1-Motion>", self._do_drag)
+        inner.bind("<Double-1>", lambda e: self._on_open())
+        self.withdraw()
+
+    def _start_drag(self, event):
+        self._drag = (event.x_root - self.winfo_x(), event.y_root - self.winfo_y())
+
+    def _do_drag(self, event):
+        self.geometry(f"+{event.x_root - self._drag[0]}+{event.y_root - self._drag[1]}")
+
+    def _dock_bottom_right(self):
+        self.update_idletasks()
+        w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+        wa = get_work_area()
+        if wa:
+            _, _, right, bottom = wa
+        else:
+            right, bottom = self.winfo_screenwidth(), self.winfo_screenheight() - 48
+        self.geometry(f"+{max(8, right - w - 12)}+{max(8, bottom - h - 10)}")
+        self._placed = True
+
+    def show(self):
+        if not self._placed:
+            self._dock_bottom_right()
+        self.deiconify()
+        self.lift()
+
+    def hide(self):
+        self.withdraw()
+
+    def _set(self, key, text, fg):
+        val = (text, fg)
+        if self._cache.get(key) != val:
+            self._cache[key] = val
+            self._lbls[key].config(text=text, fg=fg)
+
+    def update_stats(self, snap):
+        sens = snap["sens"]
+        ct, gt = sens["cpu_temp"], sens["gpu_temp"]
+        cpu_txt = f"{snap['cpu']:.0f}% {ct:.0f}°" if ct is not None else f"{snap['cpu']:.0f}%"
+        gpu_txt = f"{snap['gpu_pct']:.0f}% {gt:.0f}°" if gt is not None else f"{snap['gpu_pct']:.0f}%"
+        self._set("cpu_v", cpu_txt, temp_color(ct) if ct is not None else level_color(snap["cpu"], ACCENT["CPU"]))
+        self._set("ram_v", f"{snap['ram'].percent:.0f}%", level_color(snap["ram"].percent, ACCENT["Memory"]))
+        self._set("gpu_v", gpu_txt, temp_color(gt) if gt is not None else level_color(snap["gpu_pct"], ACCENT["GPU"]))
+        if not self._placed:
+            self._dock_bottom_right()
+
+
 class App:
     COLS = [("name", "Name", 300, "w"), ("pid", "PID", 80, "e"), ("cpu", "CPU", 80, "e"),
             ("mem", "Memory", 110, "e"), ("gpu", "GPU", 80, "e"), ("age", "Running for", 110, "e")]
@@ -297,6 +417,8 @@ class App:
         self._query = ""
         self._admin = is_admin()
         self._hidden = False
+        self._widget_visible = False
+        self._badge_mode = "auto"
         self._last_seq = -1
         self._last_view = None
         self._last_status = None
@@ -332,11 +454,13 @@ class App:
         outer = ttk.Frame(root, padding=(16, 12, 16, 10))
         outer.pack(fill="both", expand=True)
 
-        # Header row: Performance title + Hide to tray button
+        # Header row: Performance title + Mini widget & Hide to tray buttons
         perf_bar = ttk.Frame(outer)
         perf_bar.pack(fill="x", pady=(0, 8))
         ttk.Label(perf_bar, text="Performance", font=(FONT_BIG, 16, "bold")).pack(side="left")
         ttk.Button(perf_bar, text="Hide to tray", command=self.hide_to_tray).pack(side="right")
+        self.widget_btn = ttk.Button(perf_bar, text="Mini widget", command=self.toggle_widget)
+        self.widget_btn.pack(side="right", padx=(0, 8))
 
         top = ttk.Frame(outer)
         top.pack(fill="x")
@@ -418,6 +542,7 @@ class App:
         self.status = ttk.Label(outer, text="Loading…", foreground=SUB)
         self.status.pack(anchor="w", pady=(6, 0))
 
+        self.widget = MiniWidget(root, on_open=self.show_from_tray, on_close=self.hide_widget)
         self.collector = Collector()
         self.collector.start()
         self.tray = TrayIcon(
@@ -425,6 +550,10 @@ class App:
             on_toggle=lambda: self.root.after(0, self.toggle_window),
             on_exit=lambda: self.root.after(0, self.close),
             icon_path=icon_path,
+            on_toggle_widget=lambda: self.root.after(0, self.toggle_widget),
+            get_widget_visible=lambda: self._widget_visible,
+            on_badge_mode=lambda m: self.root.after(0, lambda mode=m: self.set_badge_mode(mode)),
+            get_badge_mode=lambda: self._badge_mode,
         )
         self.update_headings()
         root.bind("<Map>", lambda e: self.refresh(force=True) if e.widget is root else None)
@@ -570,6 +699,60 @@ class App:
         else:
             self.hide_to_tray()
 
+    def show_widget(self):
+        self._widget_visible = True
+        self.widget_btn.config(text="Hide widget")
+        if self.collector.snapshot:
+            self.widget.update_stats(self.collector.snapshot)
+        self.widget.show()
+
+    def hide_widget(self):
+        self._widget_visible = False
+        self.widget_btn.config(text="Mini widget")
+        self.widget.hide()
+
+    def toggle_widget(self):
+        if self._widget_visible:
+            self.hide_widget()
+        else:
+            self.show_widget()
+
+    def set_badge_mode(self, mode):
+        self._badge_mode = mode
+        if self.collector.snapshot:
+            self._update_tray(self.collector.snapshot)
+
+    def _update_tray(self, s):
+        sens = s["sens"]
+        ct, gt = sens["cpu_temp"], sens["gpu_temp"]
+        t_parts = []
+        if ct is not None:
+            t_parts.append(f"CPU {ct:.0f}°C")
+        if gt is not None:
+            t_parts.append(f"GPU {gt:.0f}°C")
+        tip = f"systracker — CPU {s['cpu']:.0f}% | RAM {s['ram'].percent:.0f}% | GPU {s['gpu_pct']:.0f}%"
+        if t_parts:
+            tip += " | " + " ".join(t_parts)
+
+        mode = self._badge_mode
+        b_text, b_color = None, None
+        if mode == "auto":
+            if ct is not None:
+                b_text, b_color = f"{min(99, int(round(ct)))}°", badge_temp_color(ct)
+            elif gt is not None:
+                b_text, b_color = f"{min(99, int(round(gt)))}°", badge_temp_color(gt)
+            else:
+                b_text, b_color = f"{min(99, int(round(s['cpu'])))}%", badge_pct_color(s["cpu"])
+        elif mode == "cpu_temp":
+            b_text, b_color = (f"{min(99, int(round(ct)))}°", badge_temp_color(ct)) if ct is not None else ("--", SUB)
+        elif mode == "gpu_temp":
+            b_text, b_color = (f"{min(99, int(round(gt)))}°", badge_temp_color(gt)) if gt is not None else ("--", SUB)
+        elif mode == "cpu":
+            b_text, b_color = f"{min(99, int(round(s['cpu'])))}%", badge_pct_color(s["cpu"])
+        elif mode == "ram":
+            b_text, b_color = f"{min(99, int(round(s['ram'].percent)))}%", badge_pct_color(s["ram"].percent)
+        self.tray.update(tip, b_text, b_color)
+
     # --- Main Refresh ---
 
     def _build_display_rows(self, groups):
@@ -625,16 +808,9 @@ class App:
         new_sample = seq != self._last_seq
 
         if new_sample:
-            sens = s["sens"]
-            t_parts = []
-            if sens["cpu_temp"] is not None:
-                t_parts.append(f"CPU {sens['cpu_temp']:.0f}°C")
-            if sens["gpu_temp"] is not None:
-                t_parts.append(f"GPU {sens['gpu_temp']:.0f}°C")
-            tip = f"systracker — CPU {s['cpu']:.0f}% | RAM {s['ram'].percent:.0f}% | GPU {s['gpu_pct']:.0f}%"
-            if t_parts:
-                tip += " | " + " ".join(t_parts)
-            self.tray.update_tooltip(tip)
+            self._update_tray(s)
+            if self._widget_visible:
+                self.widget.update_stats(s)
 
         if self._hidden or (not force and self.root.state() == "iconic"):
             self._last_seq = seq
