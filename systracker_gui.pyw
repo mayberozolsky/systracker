@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from collections import deque
 from operator import itemgetter
 from tkinter import colorchooser, messagebox, ttk
@@ -32,6 +33,7 @@ from systracker import (  # noqa: E402
     fmt_dur, get_process_exe, group_procs, trim_working_set,
 )
 from tray import TRAY_METRICS, TrayIcon  # noqa: E402
+from updater import APP_VERSION, apply_update, check_for_update  # noqa: E402
 
 POLL_UI_MS = 250   # lightweight check for new snapshots (no work unless seq changed)
 TOP_GROUPS = 35    # max top-level apps shown when not searching
@@ -406,6 +408,152 @@ class DarkMenu(tk.Toplevel):
         self.after(30, check)
 
 
+class UpdateDialog(tk.Toplevel):
+    """Windows 11 dark dialog showing available update details and live download progress."""
+
+    _active = None
+
+    def __init__(self, app, info):
+        if UpdateDialog._active is not None:
+            try:
+                if UpdateDialog._active.winfo_exists():
+                    UpdateDialog._active.lift()
+                    UpdateDialog._active.focus_force()
+                    return
+            except Exception:
+                pass
+        UpdateDialog._active = self
+        super().__init__(app.root)
+        self.app = app
+        self.info = info
+        self._busy = False
+
+        self.title("systracker — Update Available")
+        self.configure(bg=BG)
+        self.geometry("500x390")
+        self.resizable(False, False)
+        self.attributes("-topmost", True)
+        icon_path = resource_path(os.path.join("assets", "systracker.ico"))
+        if os.path.isfile(icon_path):
+            try:
+                self.iconbitmap(icon_path)
+            except Exception:
+                pass
+        dark_title_bar(self)
+
+        outer = tk.Frame(self, bg=BG, padx=18, pady=14)
+        outer.pack(fill="both", expand=True)
+
+        hdr = tk.Frame(outer, bg=BG)
+        hdr.pack(fill="x", pady=(0, 10))
+        tk.Label(hdr, text="Update available", bg=BG, fg=FG,
+                 font=(FONT_BIG, 15, "bold")).pack(side="left")
+        tk.Label(hdr, text=f"v{APP_VERSION}  →  v{info['version']}", bg="#1d4d70", fg=FG,
+                 font=(FONT, 9, "bold"), padx=10, pady=3).pack(side="right")
+
+        tk.Label(outer, text="What's new:", bg=BG, fg=SUB, font=(FONT, 9, "bold"),
+                 anchor="w").pack(fill="x", pady=(0, 4))
+
+        btns = tk.Frame(outer, bg=BG)
+        btns.pack(side="bottom", fill="x", pady=(12, 0))
+        self.skip_btn = self._btn(btns, f"Skip v{info['version']}", self._on_skip, SUB, "#2b2b2b")
+        self.skip_btn.pack(side="left")
+        self.web_btn = self._btn(btns, "Release page", lambda: webbrowser.open(info["url"]),
+                                 "#4cc2ff", "#2b2b2b")
+        self.web_btn.pack(side="left", padx=(6, 0))
+
+        self.upd_btn = self._btn(btns, "Update Now", self._on_update, FG, "#1d4d70", border="#4cc2ff")
+        self.upd_btn.pack(side="right")
+        self.later_btn = self._btn(btns, "Later", self._on_close, FG, "#343740")
+        self.later_btn.pack(side="right", padx=(0, 8))
+
+        self.prog_frame = tk.Frame(outer, bg=BG)
+        self.prog_lbl = tk.Label(self.prog_frame, text="", bg=BG, fg=SUB, font=(FONT, 9), anchor="w")
+        self.prog_lbl.pack(fill="x", pady=(8, 4))
+        self.prog_bar = ttk.Progressbar(self.prog_frame, maximum=100, mode="determinate")
+        self.prog_bar.pack(fill="x")
+
+        notes_wrap = tk.Frame(outer, bg=TABLE_BG, highlightthickness=1, highlightbackground=BORDER)
+        notes_wrap.pack(fill="both", expand=True)
+        txt = tk.Text(
+            notes_wrap, bg=TABLE_BG, fg="#e6e6e6", font=(FONT, 9), relief="flat",
+            wrap="word", height=10, padx=10, pady=8, borderwidth=0, highlightthickness=0,
+        )
+        sb = ttk.Scrollbar(notes_wrap, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.insert("1.0", info.get("notes") or f"New release {info['tag']} is available on GitHub.")
+        txt.config(state="disabled")
+        txt.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+        self.update_idletasks()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"500x390+{(sw - 500) // 2}+{(sh - 390) // 2}")
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.lift()
+        self.focus_force()
+
+    def _btn(self, parent, text, cb, fg, bg, border="#4a4e59"):
+        b = tk.Label(parent, text=text, bg=bg, fg=fg, font=(FONT, 9, "bold" if bg == "#1d4d70" else "normal"),
+                     padx=12, pady=6, cursor="hand2", highlightthickness=1, highlightbackground=border)
+        b.bind("<Button-1>", lambda e: cb() if not self._busy else None)
+        hover = "#276491" if bg == "#1d4d70" else "#3f434e"
+        b.bind("<Enter>", lambda e: b.config(bg=hover) if not self._busy else None)
+        b.bind("<Leave>", lambda e: b.config(bg=bg))
+        return b
+
+    def _on_skip(self):
+        self.app.skip_update_version(self.info["version"])
+        self._on_close()
+
+    def _on_close(self):
+        if self._busy:
+            return
+        UpdateDialog._active = None
+        self.destroy()
+
+    def _on_update(self):
+        if self._busy:
+            return
+        self._busy = True
+        self.upd_btn.config(text="Updating...", bg="#2e3a46", fg=SUB)
+        self.prog_frame.pack(side="bottom", fill="x", after=self.upd_btn.master)
+        self.prog_lbl.config(text="Starting update...", fg=FG)
+
+        def on_status(msg):
+            self.after(0, lambda m=msg: self.winfo_exists() and self.prog_lbl.config(text=m, fg=FG))
+
+        def on_progress(done, total):
+            if total > 0:
+                pct = min(100.0, done * 100.0 / total)
+                mb_d, mb_t = done / 2**20, total / 2**20
+                txt = f"Downloading... {pct:.0f}%  ({mb_d:.1f} / {mb_t:.1f} MB)"
+                self.after(0, lambda p=pct, t=txt: self.winfo_exists() and (
+                    self.prog_bar.config(value=p), self.prog_lbl.config(text=t)
+                ))
+
+        def worker():
+            ok, msg, should_exit = apply_update(self.info, on_status=on_status, on_progress=on_progress)
+            self.after(0, lambda: self._on_done(ok, msg, should_exit))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_done(self, ok, msg, should_exit):
+        if not self.winfo_exists():
+            return
+        self._busy = False
+        if ok:
+            self.prog_bar.config(value=100)
+            self.prog_lbl.config(text=msg, fg="#6ef07a")
+            if should_exit:
+                self.after(600, self.app.close)
+            else:
+                self.upd_btn.config(text="Done", bg="#264d36", fg=FG)
+        else:
+            self.prog_lbl.config(text=f"Update failed: {msg}", fg=CRIT)
+            self.upd_btn.config(text="Retry", bg="#1d4d70", fg=FG)
+
+
 class SettingsPopup(tk.Toplevel):
     """High-contrast Windows 11 dark Fluent popover for all systracker settings."""
 
@@ -441,8 +589,12 @@ class SettingsPopup(tk.Toplevel):
         body = tk.Frame(self, bg=CARD, padx=14, pady=12)
         body.pack(padx=1, pady=1, fill="both", expand=True)
 
-        tk.Label(body, text="Settings", bg=CARD, fg=FG,
-                 font=(FONT_BIG, 12, "bold"), anchor="w").pack(fill="x", pady=(0, 8))
+        title_row = tk.Frame(body, bg=CARD)
+        title_row.pack(fill="x", pady=(0, 8))
+        tk.Label(title_row, text="Settings", bg=CARD, fg=FG,
+                 font=(FONT_BIG, 12, "bold"), anchor="w").pack(side="left")
+        tk.Label(title_row, text=f"v{APP_VERSION}", bg=CARD, fg=SUB,
+                 font=(FONT, 9)).pack(side="right", pady=(3, 0))
 
         self._pill_groups = {}
         self._build_pill_section(
@@ -464,17 +616,26 @@ class SettingsPopup(tk.Toplevel):
                            app._close_to_tray, app.toggle_close_to_tray)
         self._build_toggle(body, "always_on_top", "Always on top",
                            app._always_on_top, app.toggle_always_on_top)
+        self._build_toggle(body, "check_updates", "Check for updates on startup",
+                           app._check_updates, app.toggle_check_updates)
         self._build_toggle(body, "paused", "Pause live updates  (Space)",
                            app._paused, app.toggle_pause)
 
         tk.Frame(body, bg="#3f3f3f", height=1).pack(fill="x", pady=(6, 8))
 
+        upd_btn = self._action_btn(
+            body, "Check for updates",
+            lambda: (SettingsPopup.close_active(), app.check_updates(manual=True)),
+            "#4cc2ff", "#253644", hover_bg="#2e4a60",
+        )
+        upd_btn.pack(fill="x", pady=(0, 6))
+
         foot = tk.Frame(body, bg=CARD)
         foot.pack(fill="x")
         self._action_btn(foot, "Reset widget pos", lambda: (app.widget.reset_position(), SettingsPopup.close_active()),
-                         FG, "#363942").pack(side="left")
+                         FG, "#363942", hover_bg="#454a57").pack(side="left")
         self._action_btn(foot, "Exit  (Ctrl+Q)", lambda: (SettingsPopup.close_active(), app.close()),
-                         CRIT, "#3d282c").pack(side="right")
+                         CRIT, "#3d282c", hover_bg="#523238").pack(side="right")
 
         self.update_idletasks()
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
@@ -622,11 +783,11 @@ class SettingsPopup(tk.Toplevel):
             w.bind("<Enter>", lambda e, r=row, b=box, t=txt: (r.config(bg="#383c46"), b.config(bg="#383c46"), t.config(bg="#383c46")))
             w.bind("<Leave>", lambda e, r=row, b=box, t=txt: (r.config(bg=CARD), b.config(bg=CARD), t.config(bg=CARD)))
 
-    def _action_btn(self, parent, text, cb, fg, bg):
+    def _action_btn(self, parent, text, cb, fg, bg, hover_bg="#454a57"):
         btn = tk.Label(parent, text=text, bg=bg, fg=fg, font=(FONT, 9),
                        padx=10, pady=5, cursor="hand2", highlightthickness=1, highlightbackground="#4a4e59")
         btn.bind("<Button-1>", lambda e: cb())
-        btn.bind("<Enter>", lambda e: btn.config(bg="#454a57" if fg == FG else "#523238"))
+        btn.bind("<Enter>", lambda e: btn.config(bg=hover_bg))
         btn.bind("<Leave>", lambda e: btn.config(bg=bg))
         return btn
 
@@ -821,10 +982,13 @@ class App:
         self._refresh_sec = float(self.cfg["refresh_sec"])
         self._close_to_tray = bool(self.cfg["close_to_tray"])
         self._always_on_top = bool(self.cfg["always_on_top"])
+        self._check_updates = bool(self.cfg["check_updates"])
+        self._skipped_version = self.cfg.get("skipped_version")
         self._autostart_mode = get_autostart_mode()
         self._last_seq = -1
         self._last_view = None
         self._last_status = None
+        self._toast_until = 0.0
         self._after_id = None
         self._slot_meta = [None] * MAX_SLOTS
 
@@ -988,6 +1152,8 @@ class App:
         root.bind("<space>", self._on_space)
         root.protocol("WM_DELETE_WINDOW", self._on_close_button)
         self.tick()
+        if self._check_updates and "--no-update-check" not in sys.argv:
+            root.after(3000, lambda: self.check_updates(manual=False))
 
     def _save_prefs(self):
         self.cfg["sort_key"] = self.sort_key
@@ -997,6 +1163,8 @@ class App:
         self.cfg["widget_visible"] = self._widget_visible
         self.cfg["close_to_tray"] = self._close_to_tray
         self.cfg["always_on_top"] = self._always_on_top
+        self.cfg["check_updates"] = self._check_updates
+        self.cfg["skipped_version"] = self._skipped_version
         self.cfg["autostart"] = self._autostart_mode
         if not self._hidden and self.root.state() == "normal":
             try:
@@ -1031,13 +1199,17 @@ class App:
     def _open_settings_menu(self):
         SettingsPopup(self, self.settings_btn)
 
+    def _flash_status(self, text, color, seconds=4.0):
+        self._toast_until = time.perf_counter() + seconds
+        self._last_status = text
+        self.status.config(text=text, foreground=color)
+
     def set_autostart(self, mode):
         ok, msg = set_autostart_mode(mode)
         if ok:
             self._autostart_mode = mode
             self._save_prefs()
-            self._last_status = None
-            self.status.config(text=msg, foreground=ACCENT["GPU"])
+            self._flash_status(msg, ACCENT["GPU"])
         else:
             messagebox.showerror("Auto-start error", msg, parent=self.root)
 
@@ -1054,6 +1226,35 @@ class App:
         self._always_on_top = not self._always_on_top
         self.root.attributes("-topmost", self._always_on_top)
         self._save_prefs()
+
+    def toggle_check_updates(self):
+        self._check_updates = not self._check_updates
+        self._save_prefs()
+
+    def skip_update_version(self, version):
+        self._skipped_version = version
+        self._save_prefs()
+
+    def check_updates(self, manual=False):
+        if manual:
+            self._flash_status("Checking GitHub for updates...", ACCENT["CPU"], seconds=6.0)
+
+        def worker():
+            info, err = check_for_update()
+            self.root.after(0, lambda: self._on_update_checked(info, err, manual))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_checked(self, info, err, manual):
+        if err or not info:
+            if manual:
+                self._flash_status(f"Update check failed: {err}", CRIT, seconds=5.0)
+            return
+        if info["has_update"]:
+            if manual or info["version"] != self._skipped_version:
+                UpdateDialog(self, info)
+        elif manual:
+            self._flash_status(f"You're on the latest version (v{APP_VERSION})", ACCENT["GPU"], seconds=4.5)
 
     def toggle_pause(self):
         self._paused = not self._paused
@@ -1418,17 +1619,18 @@ class App:
                 row_cache[i] = entry
                 tree_item(row_ids[i], values=vals, tags=tags)
 
-        n_apps = len(s["groups"])
-        if self._paused:
-            status = "PAUSED — press Space to resume live updates"
-            fg_col = WARN
-        else:
-            extra = f"  ·  filter '{self._query}'" if self._query else "  ·  Space to pause  ·  double-click to expand"
-            status = f"{n_apps} apps ({s['proc_count']} processes)  ·  updated {s['ts']}{extra}"
-            fg_col = SUB
-        if status != self._last_status:
-            self._last_status = status
-            self.status.config(text=status, foreground=fg_col)
+        if time.perf_counter() >= self._toast_until:
+            n_apps = len(s["groups"])
+            if self._paused:
+                status = "PAUSED — press Space to resume live updates"
+                fg_col = WARN
+            else:
+                extra = f"  ·  filter '{self._query}'" if self._query else "  ·  Space to pause  ·  double-click to expand"
+                status = f"{n_apps} apps ({s['proc_count']} processes)  ·  updated {s['ts']}{extra}"
+                fg_col = SUB
+            if status != self._last_status:
+                self._last_status = status
+                self.status.config(text=status, foreground=fg_col)
 
     def tick(self):
         self.refresh()
@@ -1445,6 +1647,7 @@ class App:
             self._after_id = None
         self._save_prefs()
         self.collector.stop.set()
+        self.collector.join(timeout=1.5)
         self.tray.stop()
         self.root.destroy()
 

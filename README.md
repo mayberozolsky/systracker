@@ -44,6 +44,7 @@ Windows Task Manager hides CPU/GPU temperatures, while full hardware suites like
 - **Portable Hardware Temperatures:** Reads CPU (`Tctl/Tdie` / `Package` / `Core Max`) and GPU (`Core`, `Hotspot`, `Memory`) temperatures using bundled `LibreHardwareMonitorLib` — works out of the box on AMD, NVIDIA, and Intel GPUs.
 - **Task Manager-Style Process Grouping:** Multi-process apps like `firefox.exe (16)` or `svchost.exe (74)` roll up into one row with combined CPU, RAM, and GPU totals. **Double-click any grouped app** to expand and inspect individual PIDs.
 - **Auto-Start & Quality-of-Life Settings (`⚙`):** High-contrast Windows 11 dark Fluent popover for **Start with Windows** (*Off*, *Normal*, or *Minimized to Tray* — automatically uses an elevated Scheduled Task when run as admin so there's no UAC prompt on login), refresh rate (`0.5 s` / `1.0 s` / `2.0 s`), *Close (X) minimizes to tray*, *Always on top*, `Space` to pause/resume live updates, `Ctrl+F` instant search, right-click **End task** / **Open file location**, and single-instance protection. All preferences save automatically to `%APPDATA%\systracker\config.json`.
+- **Built-In Auto-Update Checker & Self-Updater:** Silently checks GitHub Releases on startup (configurable in **⚙ Settings**, plus a manual **Check for updates** button) and prompts with release notes when a new version is available. Every download is verified against `SHA256SUMS.txt` before updating — automatically running the Setup installer, hot-swapping Portable ZIP installs, or pulling via `git` for source installs.
 - **Bonus Terminal UI:** Prefer the console? Run `systracker.py` (or `systracker.bat`) for a Rich-powered `htop`-style terminal monitor.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history.
@@ -56,8 +57,8 @@ Go to the **[Releases](../../releases)** page and choose whichever package you p
 
 | Package | Best For |
 | --- | --- |
-| **`systracker-v1.3.0-setup.exe`** | Standard Windows installer (Start Menu, optional Desktop shortcut & Start minimized with Windows, clean Add/Remove Programs uninstaller) |
-| **`systracker-v1.3.0-portable-win64.zip`** | Portable zero-install folder — unzip anywhere and run `systracker.exe` (transparent directory layout, no self-extracting temp unpack) |
+| **`systracker-v1.3.1-setup.exe`** | Standard Windows installer (Start Menu, optional Desktop shortcut & Start minimized with Windows, clean Add/Remove Programs uninstaller) |
+| **`systracker-v1.3.1-portable-win64.zip`** | Portable zero-install folder — unzip anywhere and run `systracker.exe` (transparent directory layout, no self-extracting temp unpack) |
 | **`SHA256SUMS.txt`** | Verify download integrity with `Get-FileHash <file> -Algorithm SHA256` |
 
 ### First-Run Notes
@@ -100,10 +101,10 @@ The exact release packages on GitHub are produced by [`build_release.ps1`](build
 ```powershell
 .\.venv\Scripts\pip install pyinstaller
 winget install -e --id JRSoftware.InnoSetup
-.\build_release.ps1 -Version 1.3.0
+.\build_release.ps1 -Version 1.3.1
 ```
 
-Outputs `dist\systracker-v1.3.0-portable-win64.zip`, `dist\systracker-v1.3.0-setup.exe`, and `dist\SHA256SUMS.txt`.
+Outputs `dist\systracker-v1.3.1-portable-win64.zip`, `dist\systracker-v1.3.1-setup.exe`, and `dist\SHA256SUMS.txt`.
 
 ---
 

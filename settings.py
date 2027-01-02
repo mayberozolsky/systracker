@@ -28,6 +28,8 @@ DEFAULTS = {
     "close_to_tray": False,
     "always_on_top": False,
     "autostart": "off",       # "off" | "normal" | "minimized"
+    "check_updates": True,
+    "skipped_version": None,
 }
 
 CONFIG_PATH = os.path.join(

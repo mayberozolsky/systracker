@@ -2,6 +2,18 @@
 
 All notable changes to **systracker** are documented here.
 
+## [v1.3.1] — 2027-01-02
+
+### Added
+- **Built-In Auto-Update Checker & Verified Self-Updater (`updater.py`):**
+  - Silently checks GitHub Releases on startup (3 s delay, zero extra dependencies) and shows a dark Windows 11 **Update Available** prompt with release notes and **Update Now / Later / Skip version** buttons.
+  - Verifies every download against the release's `SHA256SUMS.txt` (and restricts download URLs strictly to `https://github.com/mayberozolsky/systracker/releases/download/`) before applying.
+  - Automatically adapts to your install type: **Setup** installs download and launch the new Inno Setup installer (`/CLOSEAPPLICATIONS /RESTARTAPPLICATIONS`), **Portable ZIP** installs safely extract and hot-swap in-place then restart automatically, and **Source** installs run `git pull --ff-only` or open the Release page.
+  - Added **Check for updates on startup** toggle, manual **Check for updates** button, and version badge (`v1.3.1`) inside **⚙ Settings**, plus 4-second status toast feedback.
+
+### Fixed
+- Cleanly join the background collector thread on exit (`collector.join(timeout=1.5)`) to avoid `.NET` CLR teardown races on shutdown.
+
 ## [v1.3.0] — 2027-01-02
 
 ### Added
