@@ -55,10 +55,17 @@ _FONT_5X7 = {
 BADGE_MODES = [
     ("auto", "Auto Temp (CPU / GPU)"),
     ("cpu_temp", "CPU Temperature"),
-    ("gpu_temp", "GPU Temperature"),
+    ("gpu_temp", "GPU Core Temp"),
+    ("gpu_hot", "GPU Hotspot Temp"),
     ("cpu", "CPU Usage %"),
     ("ram", "RAM Usage %"),
     ("icon", "App Icon Only"),
+]
+
+AUTOSTART_MODES = [
+    ("off", "Off"),
+    ("normal", "Normal Window"),
+    ("minimized", "Minimized to Tray"),
 ]
 
 
@@ -258,7 +265,8 @@ class TrayIcon:
 
     def __init__(self, tooltip, on_toggle, on_exit, icon_path=None,
                  on_toggle_widget=None, get_widget_visible=None,
-                 on_badge_mode=None, get_badge_mode=None):
+                 on_badge_mode=None, get_badge_mode=None,
+                 on_autostart=None, get_autostart=None):
         self._tooltip = tooltip[:127]
         self._on_toggle = on_toggle
         self._on_exit = on_exit
@@ -267,6 +275,8 @@ class TrayIcon:
         self._get_widget_visible = get_widget_visible or (lambda: False)
         self._on_badge_mode = on_badge_mode
         self._get_badge_mode = get_badge_mode or (lambda: "auto")
+        self._on_autostart = on_autostart
+        self._get_autostart = get_autostart or (lambda: "off")
 
         self._hwnd = None
         self._base_icon = None
@@ -297,7 +307,6 @@ class TrayIcon:
         menu = user32.CreatePopupMenu()
         if not menu:
             return
-        sub = None
         try:
             user32.AppendMenuW(menu, MF_STRING, 1, "Show / Hide systracker")
             if self._on_toggle_widget:
@@ -310,6 +319,13 @@ class TrayIcon:
                     flags = MF_STRING | (MF_CHECKED if key == cur_mode else 0)
                     user32.AppendMenuW(sub, flags, idx, label)
                 user32.AppendMenuW(menu, MF_POPUP, sub, "Taskbar Badge")
+            if self._on_autostart:
+                sub_auto = user32.CreatePopupMenu()
+                cur_auto = self._get_autostart()
+                for idx, (key, label) in enumerate(AUTOSTART_MODES, start=30):
+                    flags = MF_STRING | (MF_CHECKED if key == cur_auto else 0)
+                    user32.AppendMenuW(sub_auto, flags, idx, label)
+                user32.AppendMenuW(menu, MF_POPUP, sub_auto, "Start with Windows")
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
             user32.AppendMenuW(menu, MF_STRING, 99, "Exit")
 
@@ -324,11 +340,12 @@ class TrayIcon:
                 self._on_toggle_widget()
             elif 10 <= cmd < 10 + len(BADGE_MODES) and self._on_badge_mode:
                 self._on_badge_mode(BADGE_MODES[cmd - 10][0])
+            elif 30 <= cmd < 30 + len(AUTOSTART_MODES) and self._on_autostart:
+                self._on_autostart(AUTOSTART_MODES[cmd - 30][0])
             elif cmd == 99:
                 self._on_exit()
         finally:
-            if sub:
-                user32.DestroyMenu(sub)
+            # Destroying the parent popup menu also destroys its attached submenus.
             user32.DestroyMenu(menu)
 
     def _run(self):

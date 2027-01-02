@@ -7,7 +7,7 @@
       - dist\SHA256SUMS.txt                            (SHA-256 verification checksums)
 #>
 param(
-    [string]$Version = "1.1.0"
+    [string]$Version = "1.2.0"
 )
 
 $ErrorActionPreference = "Stop"

@@ -1,13 +1,14 @@
 """systracker GUI - lightweight Windows 11 style system monitor.
 
 Features:
-- Live CPU, Memory, GPU (with 60s history graphs), Disk & Network speeds, and temps
+- Live CPU, Memory, GPU (with 60s history graphs), Disk & Network speeds, and core/hotspot temps
+- Core Temp-style live taskbar temperature/usage badge + toggleable bottom-right Corner Mini Widget
 - Task Manager-style process grouping (double-click to expand individual PIDs)
-- Instant search/filter by name or PID
-- Right-click menu: End task, Open file location, Copy name/PID
-- Zero-dependency Windows system tray icon with live hover stats
+- Instant search/filter (Ctrl+F), pause/resume (Space), right-click actions
+- Persistent settings & Windows auto-start (Off / Normal / Minimized to tray)
 """
 import ctypes
+import ctypes.wintypes as wt
 import heapq
 import os
 import subprocess
@@ -23,14 +24,14 @@ import psutil
 import sv_ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings import get_autostart_mode, load_config, save_config, set_autostart_mode  # noqa: E402
 from systracker import (  # noqa: E402
     GpuProc, NCPU, Sensors, collect_procs, end_processes,
     fmt_dur, get_process_exe, group_procs, trim_working_set,
 )
-from tray import TrayIcon  # noqa: E402
+from tray import AUTOSTART_MODES, BADGE_MODES, TrayIcon  # noqa: E402
 
 POLL_UI_MS = 250   # lightweight check for new snapshots (no work unless seq changed)
-SAMPLE_SEC = 1.0
 TOP_GROUPS = 35    # max top-level apps shown when not searching
 MAX_SLOTS = 80     # pre-allocated Treeview rows (supports expanded groups + search)
 HISTORY = 60       # seconds of graph history
@@ -51,11 +52,12 @@ HEAT = ["#5c4a1a", "#4a3d1a", "#3a321c"]
 
 FONT = "Segoe UI"
 FONT_BIG = "Segoe UI Variable Display"
-_EMPTY_SENS = {"cpu_temp": None, "gpu_temp": None, "gpu_hot": None,
-               "gpu_load": None, "vram_used": None, "vram_total": None}
+_EMPTY_SENS = {"cpu_temp": None, "cpu_hot": None, "gpu_temp": None, "gpu_hot": None,
+               "gpu_mem_temp": None, "gpu_load": None, "vram_used": None, "vram_total": None}
 _SORT_GETTERS = {k: itemgetter(k) for k in ("cpu", "mem", "gpu")}
 _BLANK_ROW = ("", "", "", "", "", "")
 _SEARCH_HINT = "Search app or PID..."
+_REFRESH_OPTIONS = [(0.5, "Fast (0.5 s)"), (1.0, "Normal (1.0 s)"), (2.0, "Low Power (2.0 s)")]
 
 
 def resource_path(rel):
@@ -83,19 +85,48 @@ def temp_color(v):
 
 
 def ensure_admin():
-    """Relaunch elevated (for CPU temperature). If the user says no, keep running."""
+    """Relaunch elevated (for CPU temperature), preserving --minimized. If declined, keep running."""
     try:
         if is_admin() or "--no-elevate" in sys.argv:
             return
+        extra = ["--no-elevate"]
+        if "--minimized" in sys.argv or "--tray" in sys.argv:
+            extra.append("--minimized")
         if getattr(sys, "frozen", False):
-            exe, args = sys.executable, "--no-elevate"
+            exe, args = sys.executable, " ".join(extra)
         else:
-            exe, args = sys.executable, f'"{os.path.abspath(__file__)}" --no-elevate'
+            exe = sys.executable
+            args = f'"{os.path.abspath(__file__)}" ' + " ".join(extra)
         rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, args, None, 1)
         if rc > 32:
             sys.exit(0)
     except Exception:
         pass
+
+
+def acquire_single_instance():
+    """Ensure only one GUI instance runs; focus existing window if already open."""
+    if "--allow-multi" in sys.argv:
+        return True
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]
+        k32.CreateMutexW.restype = wt.HANDLE
+        handle = k32.CreateMutexW(None, False, "Local\\systracker_gui_single_instance")
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            u32 = ctypes.WinDLL("user32")
+            u32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+            u32.FindWindowW.restype = wt.HWND
+            u32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+            u32.SetForegroundWindow.argtypes = [wt.HWND]
+            hwnd = u32.FindWindowW(None, "systracker")
+            if hwnd:
+                u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                u32.SetForegroundWindow(hwnd)
+            return None
+        return handle
+    except Exception:
+        return True
 
 
 def dark_title_bar(root):
@@ -110,10 +141,11 @@ def dark_title_bar(root):
 
 
 class Collector(threading.Thread):
-    """Gathers a snapshot every second in the background so the window never stutters."""
+    """Gathers a snapshot every interval in the background so the window never stutters."""
 
-    def __init__(self):
+    def __init__(self, interval=1.0):
         super().__init__(daemon=True)
+        self.interval = max(0.5, float(interval))
         self.snapshot = None
         self.stop = threading.Event()
         self.hist = {k: deque(maxlen=HISTORY) for k in ("CPU", "Memory", "GPU")}
@@ -182,13 +214,14 @@ class Collector(threading.Thread):
             # Release cold one-time Python + .NET startup pages from Working Set once.
             trim_working_set()
 
-            next_t = time.perf_counter() + SAMPLE_SEC
+            next_t = time.perf_counter() + self.interval
             while not self.stop.wait(max(0.05, next_t - time.perf_counter())):
                 sample(sensors.read())
                 now = time.perf_counter()
-                next_t += SAMPLE_SEC
+                step = max(0.5, self.interval)
+                next_t += step
                 if next_t < now:
-                    next_t = now + SAMPLE_SEC
+                    next_t = now + step
         finally:
             gpu_proc.close()
             if sensors:
@@ -196,7 +229,7 @@ class Collector(threading.Thread):
 
 
 class Graph(tk.Canvas):
-    """Small Task Manager-style usage graph (last 60 s) reusing canvas items in-place."""
+    """Small Task Manager-style usage graph (last 60 ticks) reusing canvas items in-place."""
 
     def __init__(self, master, color, height=46):
         super().__init__(master, height=height, bg=CARD, highlightthickness=0, bd=0)
@@ -307,14 +340,17 @@ def badge_pct_color(v):
 class MiniWidget(tk.Toplevel):
     """Compact always-on-top bottom-right widget (like Core Temp / desktop bar).
 
-    Draggable, click ↗ (or double-click) to open the main window, ✕ to close.
+    Draggable, click ↗/↙ (or double-click) to toggle the main window, right-click for options.
     """
 
-    def __init__(self, root, on_open, on_close):
+    def __init__(self, root, on_toggle, on_close, on_pos_changed=None, initial_pos=None):
         super().__init__(root)
-        self._on_open = on_open
+        self._on_toggle = on_toggle
         self._on_close = on_close
+        self._on_pos_changed = on_pos_changed
+        self._initial_pos = initial_pos
         self._drag = (0, 0)
+        self._moved = False
         self._placed = False
         self._cache = {}
 
@@ -340,15 +376,15 @@ class MiniWidget(tk.Toplevel):
             lbl = tk.Label(inner, text=text, bg="#1f2024", fg=fg, font=font)
             lbl.pack(side="left", padx=(0 if key.startswith("sep") else 3, 2))
             self._lbls[key] = lbl
-            lbl.bind("<ButtonPress-1>", self._start_drag)
-            lbl.bind("<B1-Motion>", self._do_drag)
-            lbl.bind("<Double-1>", lambda e: self._on_open())
+            self._bind_drag(lbl)
 
-        open_btn = tk.Label(inner, text="↗", bg="#1f2024", fg=SUB, font=(FONT, 9), cursor="hand2", padx=4)
-        open_btn.pack(side="left", padx=(6, 0))
-        open_btn.bind("<Button-1>", lambda e: self._on_open())
-        open_btn.bind("<Enter>", lambda e: open_btn.config(fg=FG))
-        open_btn.bind("<Leave>", lambda e: open_btn.config(fg=SUB))
+        self._toggle_btn = tk.Label(
+            inner, text="↙", bg="#1f2024", fg=SUB, font=(FONT, 9), cursor="hand2", padx=4
+        )
+        self._toggle_btn.pack(side="left", padx=(6, 0))
+        self._toggle_btn.bind("<Button-1>", lambda e: self._on_toggle())
+        self._toggle_btn.bind("<Enter>", lambda e: self._toggle_btn.config(fg=FG))
+        self._toggle_btn.bind("<Leave>", lambda e: self._toggle_btn.config(fg=SUB))
 
         close_btn = tk.Label(inner, text="✕", bg="#1f2024", fg=SUB, font=(FONT, 8), cursor="hand2", padx=3)
         close_btn.pack(side="left")
@@ -356,16 +392,48 @@ class MiniWidget(tk.Toplevel):
         close_btn.bind("<Enter>", lambda e: close_btn.config(fg=CRIT))
         close_btn.bind("<Leave>", lambda e: close_btn.config(fg=SUB))
 
-        inner.bind("<ButtonPress-1>", self._start_drag)
-        inner.bind("<B1-Motion>", self._do_drag)
-        inner.bind("<Double-1>", lambda e: self._on_open())
+        self._bind_drag(inner)
+
+        self._menu = tk.Menu(self, tearoff=0, bg=CARD, fg=FG,
+                             activebackground="#3d4250", activeforeground=FG, relief="flat")
+        self._menu.add_command(label="Show / Hide systracker", command=self._on_toggle)
+        self._menu.add_command(label="Reset corner position", command=self.reset_position)
+        self._menu.add_separator()
+        self._menu.add_command(label="Close widget", command=self._on_close)
         self.withdraw()
+
+    def _bind_drag(self, widget):
+        widget.bind("<ButtonPress-1>", self._start_drag)
+        widget.bind("<B1-Motion>", self._do_drag)
+        widget.bind("<ButtonRelease-1>", self._end_drag)
+        widget.bind("<Double-1>", lambda e: self._on_toggle())
+        widget.bind("<Button-3>", self._show_menu)
+
+    def _show_menu(self, event):
+        try:
+            self._menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._menu.grab_release()
 
     def _start_drag(self, event):
         self._drag = (event.x_root - self.winfo_x(), event.y_root - self.winfo_y())
+        self._moved = False
 
     def _do_drag(self, event):
+        self._moved = True
         self.geometry(f"+{event.x_root - self._drag[0]}+{event.y_root - self._drag[1]}")
+
+    def _end_drag(self, _event):
+        if self._moved and self._on_pos_changed:
+            x, y = self._clamp(self.winfo_x(), self.winfo_y())
+            self.geometry(f"+{x}+{y}")
+            self._on_pos_changed([x, y])
+
+    def _clamp(self, x, y):
+        self.update_idletasks()
+        w, h = max(120, self.winfo_reqwidth()), max(24, self.winfo_reqheight())
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        return max(0, min(int(x), sw - w)), max(0, min(int(y), sh - h))
 
     def _dock_bottom_right(self):
         self.update_idletasks()
@@ -378,9 +446,23 @@ class MiniWidget(tk.Toplevel):
         self.geometry(f"+{max(8, right - w - 12)}+{max(8, bottom - h - 10)}")
         self._placed = True
 
+    def reset_position(self):
+        self._initial_pos = None
+        self._dock_bottom_right()
+        if self._on_pos_changed:
+            self._on_pos_changed(None)
+
+    def set_main_visible(self, visible):
+        self._toggle_btn.config(text="↙" if visible else "↗")
+
     def show(self):
         if not self._placed:
-            self._dock_bottom_right()
+            if isinstance(self._initial_pos, (list, tuple)) and len(self._initial_pos) == 2:
+                x, y = self._clamp(self._initial_pos[0], self._initial_pos[1])
+                self.geometry(f"+{x}+{y}")
+                self._placed = True
+            else:
+                self._dock_bottom_right()
         self.deiconify()
         self.lift()
 
@@ -395,13 +477,29 @@ class MiniWidget(tk.Toplevel):
 
     def update_stats(self, snap):
         sens = snap["sens"]
-        ct, gt = sens["cpu_temp"], sens["gpu_temp"]
-        cpu_txt = f"{snap['cpu']:.0f}% {ct:.0f}°" if ct is not None else f"{snap['cpu']:.0f}%"
-        gpu_txt = f"{snap['gpu_pct']:.0f}% {gt:.0f}°" if gt is not None else f"{snap['gpu_pct']:.0f}%"
-        self._set("cpu_v", cpu_txt, temp_color(ct) if ct is not None else level_color(snap["cpu"], ACCENT["CPU"]))
+        ct, ch = sens["cpu_temp"], sens["cpu_hot"]
+        gt, gh = sens["gpu_temp"], sens["gpu_hot"]
+
+        if ct is not None and ch is not None and abs(ch - ct) >= 2.0:
+            cpu_txt = f"{snap['cpu']:.0f}% {ct:.0f}°/{ch:.0f}°"
+        elif ct is not None:
+            cpu_txt = f"{snap['cpu']:.0f}% {ct:.0f}°"
+        else:
+            cpu_txt = f"{snap['cpu']:.0f}%"
+
+        if gt is not None and gh is not None:
+            gpu_txt = f"{snap['gpu_pct']:.0f}% {gt:.0f}°/{gh:.0f}°"
+        elif gt is not None:
+            gpu_txt = f"{snap['gpu_pct']:.0f}% {gt:.0f}°"
+        else:
+            gpu_txt = f"{snap['gpu_pct']:.0f}%"
+
+        cpu_c = temp_color(ch or ct) if (ch or ct) is not None else level_color(snap["cpu"], ACCENT["CPU"])
+        gpu_c = temp_color(gh or gt) if (gh or gt) is not None else level_color(snap["gpu_pct"], ACCENT["GPU"])
+        self._set("cpu_v", cpu_txt, cpu_c)
         self._set("ram_v", f"{snap['ram'].percent:.0f}%", level_color(snap["ram"].percent, ACCENT["Memory"]))
-        self._set("gpu_v", gpu_txt, temp_color(gt) if gt is not None else level_color(snap["gpu_pct"], ACCENT["GPU"]))
-        if not self._placed:
+        self._set("gpu_v", gpu_txt, gpu_c)
+        if not self._placed and self._initial_pos is None:
             self._dock_bottom_right()
 
 
@@ -410,23 +508,35 @@ class App:
             ("mem", "Memory", 110, "e"), ("gpu", "GPU", 80, "e"), ("age", "Running for", 110, "e")]
     SORT_NAMES = {"cpu": "CPU", "mem": "Memory", "gpu": "GPU"}
 
-    def __init__(self, root):
+    def __init__(self, root, start_minimized=False):
         self.root = root
-        self.sort_key = "cpu"
-        self.expanded = set()   # expanded group keys (lowercase image names)
+        self.cfg = load_config()
+        self.sort_key = self.cfg["sort_key"] if self.cfg["sort_key"] in self.SORT_NAMES else "cpu"
+        self.expanded = set()
         self._query = ""
         self._admin = is_admin()
-        self._hidden = False
-        self._widget_visible = False
-        self._badge_mode = "auto"
+        self._hidden = bool(start_minimized)
+        self._paused = False
+        self._widget_visible = bool(self.cfg["widget_visible"])
+        self._badge_mode = self.cfg["badge_mode"]
+        self._refresh_sec = float(self.cfg["refresh_sec"])
+        self._close_to_tray = bool(self.cfg["close_to_tray"])
+        self._always_on_top = bool(self.cfg["always_on_top"])
+        self._autostart_mode = get_autostart_mode()
         self._last_seq = -1
         self._last_view = None
         self._last_status = None
-        self._slot_meta = [None] * MAX_SLOTS  # metadata per visible Treeview row
+        self._after_id = None
+        self._slot_meta = [None] * MAX_SLOTS
 
         root.title("systracker")
-        root.geometry("1020x780")
+        if start_minimized:
+            root.withdraw()
+        geom = self.cfg.get("window_geometry")
+        root.geometry(geom if isinstance(geom, str) and "x" in geom else "1020x780")
         root.minsize(820, 540)
+        if self._always_on_top:
+            root.attributes("-topmost", True)
         icon_path = resource_path(os.path.join("assets", "systracker.ico"))
         if os.path.isfile(icon_path):
             try:
@@ -454,13 +564,18 @@ class App:
         outer = ttk.Frame(root, padding=(16, 12, 16, 10))
         outer.pack(fill="both", expand=True)
 
-        # Header row: Performance title + Mini widget & Hide to tray buttons
+        # Header row: Performance title + Mini widget, Hide to tray, and Settings buttons
         perf_bar = ttk.Frame(outer)
         perf_bar.pack(fill="x", pady=(0, 8))
         ttk.Label(perf_bar, text="Performance", font=(FONT_BIG, 16, "bold")).pack(side="left")
-        ttk.Button(perf_bar, text="Hide to tray", command=self.hide_to_tray).pack(side="right")
-        self.widget_btn = ttk.Button(perf_bar, text="Mini widget", command=self.toggle_widget)
-        self.widget_btn.pack(side="right", padx=(0, 8))
+        self.settings_btn = ttk.Button(perf_bar, text="⚙", width=3, command=self._open_settings_menu)
+        self.settings_btn.pack(side="right")
+        ttk.Button(perf_bar, text="Hide to tray", command=self.hide_to_tray).pack(side="right", padx=(0, 6))
+        self.widget_btn = ttk.Button(
+            perf_bar, text="Hide widget" if self._widget_visible else "Mini widget",
+            command=self.toggle_widget,
+        )
+        self.widget_btn.pack(side="right", padx=(0, 6))
 
         top = ttk.Frame(outer)
         top.pack(fill="x")
@@ -502,7 +617,7 @@ class App:
         self.search_entry.bind("<KeyRelease>", self._on_search_change)
         self.search_entry.bind("<Escape>", lambda e: self.clear_search())
 
-        self.sort_var = tk.StringVar(value="cpu")
+        self.sort_var = tk.StringVar(value=self.sort_key)
         seg = ttk.Frame(bar)
         seg.pack(side="right", padx=(0, 2))
         for key in ("gpu", "mem", "cpu"):
@@ -535,15 +650,22 @@ class App:
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
 
-        # Context menu
         self.menu = tk.Menu(root, tearoff=0, bg=CARD, fg=FG,
                             activebackground="#3d4250", activeforeground=FG, relief="flat")
 
         self.status = ttk.Label(outer, text="Loading…", foreground=SUB)
         self.status.pack(anchor="w", pady=(6, 0))
 
-        self.widget = MiniWidget(root, on_open=self.show_from_tray, on_close=self.hide_widget)
-        self.collector = Collector()
+        self.widget = MiniWidget(
+            root,
+            on_toggle=self.toggle_window,
+            on_close=self.hide_widget,
+            on_pos_changed=self._on_widget_pos_changed,
+            initial_pos=self.cfg.get("widget_pos"),
+        )
+        self.widget.set_main_visible(not self._hidden)
+
+        self.collector = Collector(interval=self._refresh_sec)
         self.collector.start()
         self.tray = TrayIcon(
             "systracker",
@@ -554,12 +676,146 @@ class App:
             get_widget_visible=lambda: self._widget_visible,
             on_badge_mode=lambda m: self.root.after(0, lambda mode=m: self.set_badge_mode(mode)),
             get_badge_mode=lambda: self._badge_mode,
+            on_autostart=lambda m: self.root.after(0, lambda mode=m: self.set_autostart(mode)),
+            get_autostart=lambda: self._autostart_mode,
         )
         self.update_headings()
-        root.bind("<Map>", lambda e: self.refresh(force=True) if e.widget is root else None)
+
+        if self._hidden:
+            root.withdraw()
+        if self._widget_visible:
+            self.widget.show()
+
+        root.bind("<Map>", self._on_map)
         root.bind("<Control-f>", lambda e: self.search_entry.focus_set())
-        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.bind("<Control-q>", lambda e: self.close())
+        root.bind("<space>", self._on_space)
+        root.protocol("WM_DELETE_WINDOW", self._on_close_button)
         self.tick()
+
+    def _save_prefs(self):
+        self.cfg["sort_key"] = self.sort_key
+        self.cfg["badge_mode"] = self._badge_mode
+        self.cfg["refresh_sec"] = self._refresh_sec
+        self.cfg["widget_visible"] = self._widget_visible
+        self.cfg["close_to_tray"] = self._close_to_tray
+        self.cfg["always_on_top"] = self._always_on_top
+        self.cfg["autostart"] = self._autostart_mode
+        if not self._hidden and self.root.state() == "normal":
+            try:
+                self.cfg["window_geometry"] = self.root.geometry()
+            except Exception:
+                pass
+        save_config(self.cfg)
+
+    def _on_map(self, event):
+        if event.widget is self.root and self.root.state() != "withdrawn":
+            self._hidden = False
+            self.widget.set_main_visible(True)
+            self.refresh(force=True)
+
+    def _on_space(self, event):
+        if event.widget is self.search_entry:
+            return
+        self.toggle_pause()
+
+    def _on_close_button(self):
+        if self._close_to_tray:
+            self.hide_to_tray()
+        else:
+            self.close()
+
+    def _on_widget_pos_changed(self, pos):
+        self.cfg["widget_pos"] = pos
+        save_config(self.cfg)
+
+    # --- Settings Menu (⚙) ---
+
+    def _open_settings_menu(self):
+        m = tk.Menu(self.root, tearoff=0, bg=CARD, fg=FG,
+                    activebackground="#3d4250", activeforeground=FG, relief="flat")
+
+        auto_sub = tk.Menu(m, tearoff=0, bg=CARD, fg=FG,
+                           activebackground="#3d4250", activeforeground=FG, relief="flat")
+        auto_var = tk.StringVar(value=self._autostart_mode)
+        for key, label in AUTOSTART_MODES:
+            auto_sub.add_radiobutton(
+                label=label, variable=auto_var, value=key,
+                command=lambda k=key: self.set_autostart(k),
+            )
+        m.add_cascade(label="Start with Windows", menu=auto_sub)
+
+        badge_sub = tk.Menu(m, tearoff=0, bg=CARD, fg=FG,
+                            activebackground="#3d4250", activeforeground=FG, relief="flat")
+        badge_var = tk.StringVar(value=self._badge_mode)
+        for key, label in BADGE_MODES:
+            badge_sub.add_radiobutton(
+                label=label, variable=badge_var, value=key,
+                command=lambda k=key: self.set_badge_mode(k),
+            )
+        m.add_cascade(label="Taskbar Badge", menu=badge_sub)
+
+        rate_sub = tk.Menu(m, tearoff=0, bg=CARD, fg=FG,
+                           activebackground="#3d4250", activeforeground=FG, relief="flat")
+        rate_var = tk.DoubleVar(value=self._refresh_sec)
+        for sec, label in _REFRESH_OPTIONS:
+            rate_sub.add_radiobutton(
+                label=label, variable=rate_var, value=sec,
+                command=lambda s=sec: self.set_refresh_rate(s),
+            )
+        m.add_cascade(label="Refresh Rate", menu=rate_sub)
+
+        m.add_separator()
+        close_var = tk.BooleanVar(value=self._close_to_tray)
+        m.add_checkbutton(label="Close (X) minimizes to tray", variable=close_var,
+                          command=self.toggle_close_to_tray)
+        top_var = tk.BooleanVar(value=self._always_on_top)
+        m.add_checkbutton(label="Always on top", variable=top_var, command=self.toggle_always_on_top)
+        pause_var = tk.BooleanVar(value=self._paused)
+        m.add_checkbutton(label="Pause updates (Space)", variable=pause_var, command=self.toggle_pause)
+        m.add_separator()
+        m.add_command(label="Reset Mini Widget position", command=self.widget.reset_position)
+        m.add_command(label="Exit systracker (Ctrl+Q)", command=self.close)
+
+        x = self.settings_btn.winfo_rootx()
+        y = self.settings_btn.winfo_rooty() + self.settings_btn.winfo_height() + 2
+        try:
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
+
+    def set_autostart(self, mode):
+        ok, msg = set_autostart_mode(mode)
+        if ok:
+            self._autostart_mode = mode
+            self._save_prefs()
+            self._last_status = None
+            self.status.config(text=msg, foreground=ACCENT["GPU"])
+        else:
+            messagebox.showerror("Auto-start error", msg, parent=self.root)
+
+    def set_refresh_rate(self, sec):
+        self._refresh_sec = float(sec)
+        self.collector.interval = self._refresh_sec
+        self._save_prefs()
+
+    def toggle_close_to_tray(self):
+        self._close_to_tray = not self._close_to_tray
+        self._save_prefs()
+
+    def toggle_always_on_top(self):
+        self._always_on_top = not self._always_on_top
+        self.root.attributes("-topmost", self._always_on_top)
+        self._save_prefs()
+
+    def toggle_pause(self):
+        self._paused = not self._paused
+        self._last_status = None
+        if self._paused:
+            self.status.config(text="PAUSED — press Space to resume live updates", foreground=WARN)
+        else:
+            self.status.config(foreground=SUB)
+            self.refresh(force=True)
 
     # --- Search ---
 
@@ -595,6 +851,7 @@ class App:
             self.sort_key = key
             self.sort_var.set(key)
             self.update_headings()
+            self._save_prefs()
             self.refresh(graphs=False, force=True)
 
     def update_headings(self):
@@ -679,11 +936,13 @@ class App:
         self.root.clipboard_clear()
         self.root.clipboard_append(val)
 
-    # --- Tray Show / Hide ---
+    # --- Tray & Mini Widget Show / Hide ---
 
     def hide_to_tray(self):
+        self._save_prefs()
         self._hidden = True
         self.root.withdraw()
+        self.widget.set_main_visible(False)
         trim_working_set()
 
     def show_from_tray(self):
@@ -691,10 +950,11 @@ class App:
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
+        self.widget.set_main_visible(True)
         self.refresh(force=True)
 
     def toggle_window(self):
-        if self._hidden or self.root.state() == "iconic":
+        if self._hidden or self.root.state() in ("iconic", "withdrawn"):
             self.show_from_tray()
         else:
             self.hide_to_tray()
@@ -702,14 +962,17 @@ class App:
     def show_widget(self):
         self._widget_visible = True
         self.widget_btn.config(text="Hide widget")
+        self.widget.set_main_visible(not self._hidden)
         if self.collector.snapshot:
             self.widget.update_stats(self.collector.snapshot)
         self.widget.show()
+        self._save_prefs()
 
     def hide_widget(self):
         self._widget_visible = False
         self.widget_btn.config(text="Mini widget")
         self.widget.hide()
+        self._save_prefs()
 
     def toggle_widget(self):
         if self._widget_visible:
@@ -719,20 +982,22 @@ class App:
 
     def set_badge_mode(self, mode):
         self._badge_mode = mode
+        self._save_prefs()
         if self.collector.snapshot:
             self._update_tray(self.collector.snapshot)
 
     def _update_tray(self, s):
         sens = s["sens"]
-        ct, gt = sens["cpu_temp"], sens["gpu_temp"]
+        ct, ch = sens["cpu_temp"], sens["cpu_hot"]
+        gt, gh = sens["gpu_temp"], sens["gpu_hot"]
         t_parts = []
         if ct is not None:
-            t_parts.append(f"CPU {ct:.0f}°C")
+            t_parts.append(f"CPU {ct:.0f}°C" + (f"/{ch:.0f}°C" if ch is not None and abs(ch - ct) >= 2 else ""))
         if gt is not None:
-            t_parts.append(f"GPU {gt:.0f}°C")
+            t_parts.append(f"GPU {gt:.0f}°C" + (f" (hot {gh:.0f}°C)" if gh is not None else ""))
         tip = f"systracker — CPU {s['cpu']:.0f}% | RAM {s['ram'].percent:.0f}% | GPU {s['gpu_pct']:.0f}%"
         if t_parts:
-            tip += " | " + " ".join(t_parts)
+            tip += " | " + " · ".join(t_parts)
 
         mode = self._badge_mode
         b_text, b_color = None, None
@@ -747,6 +1012,8 @@ class App:
             b_text, b_color = (f"{min(99, int(round(ct)))}°", badge_temp_color(ct)) if ct is not None else ("--", SUB)
         elif mode == "gpu_temp":
             b_text, b_color = (f"{min(99, int(round(gt)))}°", badge_temp_color(gt)) if gt is not None else ("--", SUB)
+        elif mode == "gpu_hot":
+            b_text, b_color = (f"{min(99, int(round(gh)))}°", badge_temp_color(gh)) if gh is not None else ("--", SUB)
         elif mode == "cpu":
             b_text, b_color = f"{min(99, int(round(s['cpu'])))}%", badge_pct_color(s["cpu"])
         elif mode == "ram":
@@ -816,6 +1083,10 @@ class App:
             self._last_seq = seq
             return
 
+        if self._paused and not force:
+            self._last_seq = seq
+            return
+
         view_key = (self.sort_key, self._query, frozenset(self.expanded))
         if not force and not new_sample and view_key == self._last_view:
             return
@@ -830,8 +1101,12 @@ class App:
                 c["Memory"].set_pct(ram.percent, self.collector.hist["Memory"])
                 c["GPU"].set_pct(s["gpu_pct"], self.collector.hist["GPU"])
 
-            ct = sens["cpu_temp"]
-            c["CPU"].set_line(0, f"Temperature   {temp_str(ct)}", temp_color(ct))
+            ct, ch = sens["cpu_temp"], sens["cpu_hot"]
+            if ct is not None and ch is not None and abs(ch - ct) >= 2.0:
+                cpu_t_line = f"Core {ct:.0f} °C  ·  max {ch:.0f} °C"
+            else:
+                cpu_t_line = f"Core   {temp_str(ct)}"
+            c["CPU"].set_line(0, cpu_t_line, temp_color(ch or ct))
             if ct is not None:
                 cpu_sub = f"{NCPU} logical processors"
             elif self._admin:
@@ -843,10 +1118,13 @@ class App:
             c["Memory"].set_line(0, f"In use   {ram.used / 2**30:.1f} / {ram.total / 2**30:.1f} GB", FG)
             c["Memory"].set_line(1, f"Available   {ram.available / 2**30:.1f} GB")
 
-            hot = sens["gpu_hot"] or sens["gpu_temp"]
-            c["GPU"].set_line(
-                0, f"Temperature   {temp_str(sens['gpu_temp'])}  ·  hotspot {temp_str(sens['gpu_hot'])}",
-                temp_color(hot))
+            gt, gh, gm = sens["gpu_temp"], sens["gpu_hot"], sens["gpu_mem_temp"]
+            hot = gh or gt
+            if gm is not None and gt is not None and gh is not None:
+                gpu_t_line = f"Core {gt:.0f}° · hot {gh:.0f}° · mem {gm:.0f}°"
+            else:
+                gpu_t_line = f"Core {temp_str(gt)}  ·  hot {temp_str(gh)}"
+            c["GPU"].set_line(0, gpu_t_line, temp_color(hot))
             vram = (f"Dedicated   {sens['vram_used'] / 1024:.1f} / {sens['vram_total'] / 1024:.1f} GB"
                     if sens["vram_used"] is not None and sens["vram_total"] else "Dedicated   —")
             c["GPU"].set_line(1, vram)
@@ -875,17 +1153,29 @@ class App:
                 tree_item(row_ids[i], values=vals, tags=tags)
 
         n_apps = len(s["groups"])
-        extra = f"  ·  filter '{self._query}'" if self._query else "  ·  double-click grouped app to expand"
-        status = f"{n_apps} apps ({s['proc_count']} processes)  ·  updated {s['ts']}{extra}"
+        if self._paused:
+            status = "PAUSED — press Space to resume live updates"
+            fg_col = WARN
+        else:
+            extra = f"  ·  filter '{self._query}'" if self._query else "  ·  Space to pause  ·  double-click to expand"
+            status = f"{n_apps} apps ({s['proc_count']} processes)  ·  updated {s['ts']}{extra}"
+            fg_col = SUB
         if status != self._last_status:
             self._last_status = status
-            self.status.config(text=status)
+            self.status.config(text=status, foreground=fg_col)
 
     def tick(self):
         self.refresh()
-        self.root.after(POLL_UI_MS, self.tick)
+        self._after_id = self.root.after(POLL_UI_MS, self.tick)
 
     def close(self):
+        if self._after_id is not None:
+            try:
+                self.root.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+        self._save_prefs()
         self.collector.stop.set()
         self.tray.stop()
         self.root.destroy()
@@ -893,12 +1183,16 @@ class App:
 
 def main():
     ensure_admin()
+    mutex = acquire_single_instance()
+    if not mutex:
+        return
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)  # crisp text on high-DPI screens
     except Exception:
         pass
+    start_minimized = "--minimized" in sys.argv or "--tray" in sys.argv
     root = tk.Tk()
-    App(root)
+    App(root, start_minimized=start_minimized)
     root.mainloop()
 
 

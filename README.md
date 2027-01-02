@@ -29,9 +29,10 @@ Windows Task Manager hides CPU/GPU temperatures, while full hardware suites like
 
 ## Features
 
-- **Core Temp-Style Live Taskbar Badge:** Renders live color-coded digits (e.g., `52°`, `38°`, `14%`) directly in the Windows bottom-right taskbar notification area. Right-click the tray icon to switch between **Auto Temp (CPU/GPU)**, **CPU Temp**, **GPU Temp**, **CPU %**, **RAM %**, or **App Icon Only**, or hover anytime for full live stats.
-- **Bottom-Right Corner Mini Widget:** Click **Mini widget** (or toggle it from the tray menu) for a sleek always-on-top dark pill docked right above your taskbar clock showing live `CPU % Temp | RAM % | GPU % Temp`. Drag it anywhere or click `↗` to open the full window.
-- **Live Performance Cards & 60s Graphs:** Real-time CPU %, Memory (in use / available), GPU % + VRAM, Disk read/write (MB/s), and Network receive/send (Mbps).
+- **Core Temp-Style Live Taskbar Badge:** Renders live color-coded digits (e.g., `52°`, `32°`, `57°`, `14%`) directly in the Windows bottom-right taskbar notification area. Right-click the tray icon to switch between **Auto Temp (CPU/GPU)**, **CPU Temp**, **GPU Core Temp**, **GPU Hotspot Temp**, **CPU %**, **RAM %**, or **App Icon Only**, or hover anytime for full live stats.
+- **Bottom-Right Corner Mini Widget:** Click **Mini widget** (or toggle it from the tray menu) for a sleek always-on-top dark pill docked right above your taskbar clock showing live `CPU % Temp | RAM % | GPU % Core/Hotspot`. Click `↗`/`↙` (or double-click) to toggle the main window open/closed, drag it anywhere (position is saved), or right-click to reset/close.
+- **Live Performance Cards & 60s Graphs:** Real-time CPU % (with Core/Max temps), Memory (in use / available), GPU % (with Core, Hotspot & Memory temps + VRAM), Disk read/write (MB/s), and Network receive/send (Mbps).
+- **Auto-Start & Quality-of-Life Settings (`⚙`):** Configure **Start with Windows** (*Off*, *Normal Window*, or *Minimized to Tray* — uses an elevated Scheduled Task automatically when run as admin so there's no UAC prompt on login), adjust refresh rate (`0.5 s` / `1.0 s` / `2.0 s`), toggle *Close (X) minimizes to tray* or *Always on top*, press `Space` to pause/resume live updates, and keep a single running instance cleanly. All preferences persist automatically in `%APPDATA%\systracker\config.json`.
 - **Portable Hardware Temperatures:** Reads CPU (`Tctl/Tdie` / `Package`) and GPU (`Core` + `Hot Spot`) temperatures using bundled `LibreHardwareMonitorLib` — works out of the box on AMD, NVIDIA, and Intel GPUs.
 - **Task Manager-Style Process Grouping:** Multi-process apps like `firefox.exe (15)` or `Spotify.exe (7)` roll up into one row with combined CPU, RAM, and GPU totals. **Double-click any grouped app** to expand and inspect individual PIDs.
 - **Instant Search, Sorting & Actions:** Press `Ctrl+F` to filter by app name or PID. Sort by **CPU**, **Memory**, or **GPU**; top 3 heaviest apps are highlighted. Right-click any row to **End task**, **Open file location**, or **Copy name / PID**.
@@ -45,8 +46,8 @@ Go to the **[Releases](../../releases)** page and choose whichever package you p
 
 | Package | Best For |
 | --- | --- |
-| **`systracker-v1.1.0-setup.exe`** | Standard Windows installer (Start Menu, optional Desktop shortcut & Start with Windows, clean Add/Remove Programs uninstaller) |
-| **`systracker-v1.1.0-portable-win64.zip`** | Portable zero-install folder — unzip anywhere and run `systracker.exe` (transparent directory layout, no self-extracting temp unpack) |
+| **`systracker-v1.2.0-setup.exe`** | Standard Windows installer (Start Menu, optional Desktop shortcut & Start minimized with Windows, clean Add/Remove Programs uninstaller) |
+| **`systracker-v1.2.0-portable-win64.zip`** | Portable zero-install folder — unzip anywhere and run `systracker.exe` (transparent directory layout, no self-extracting temp unpack) |
 | **`SHA256SUMS.txt`** | Verify download integrity with `Get-FileHash <file> -Algorithm SHA256` |
 
 ### First-Run Notes
@@ -75,7 +76,7 @@ python -m venv .venv
   ```powershell
   .\.venv\Scripts\pythonw.exe systracker_gui.pyw
   ```
-  *(Pass `--no-elevate` to skip the admin prompt.)*
+  *(Pass `--minimized` to start hidden in the tray, or `--no-elevate` to skip the admin prompt.)*
 - **Launch Terminal UI:**
   ```powershell
   .\.venv\Scripts\python.exe systracker.py
@@ -89,10 +90,10 @@ The exact release packages on GitHub are produced by [`build_release.ps1`](build
 ```powershell
 .\.venv\Scripts\pip install pyinstaller
 winget install -e --id JRSoftware.InnoSetup
-.\build_release.ps1 -Version 1.1.0
+.\build_release.ps1 -Version 1.2.0
 ```
 
-Outputs `dist\systracker-v1.1.0-portable-win64.zip`, `dist\systracker-v1.1.0-setup.exe`, and `dist\SHA256SUMS.txt`.
+Outputs `dist\systracker-v1.2.0-portable-win64.zip`, `dist\systracker-v1.2.0-setup.exe`, and `dist\SHA256SUMS.txt`.
 
 ---
 

@@ -116,6 +116,7 @@ class Sensors:
         self.computer = None
         self._hw_list = []
         self._sensors = {}
+        self._cpu_core_sensors = []
         self.lhm_dir = find_lhm_dir()
         if not self.lhm_dir:
             return
@@ -137,6 +138,7 @@ class Sensors:
             gpu_map = {
                 (SensorType.Temperature, "GPU Core"): "gpu_temp",
                 (SensorType.Temperature, "GPU Hot Spot"): "gpu_hot",
+                (SensorType.Temperature, "GPU Memory"): "gpu_mem_temp",
                 (SensorType.Load, "GPU Core"): "gpu_load",
                 (SensorType.SmallData, "GPU Memory Used"): "vram_used",
                 (SensorType.SmallData, "GPU Memory Total"): "vram_total",
@@ -152,8 +154,16 @@ class Sensors:
                     matched = False
                     for s in node.Sensors:
                         if hw_type == HardwareType.Cpu and s.SensorType == SensorType.Temperature:
-                            if s.Name == "Core (Tctl/Tdie)" or s.Name == "CPU Package":
+                            name = s.Name
+                            if name in ("Core (Tctl/Tdie)", "CPU Package"):
                                 self._sensors["cpu_temp"] = s
+                                matched = True
+                            elif name in ("Core Max", "CCD Max", "CCD1 (Tdie)", "Core Average"):
+                                if "cpu_hot" not in self._sensors or name in ("Core Max", "CCD Max"):
+                                    self._sensors["cpu_hot"] = s
+                                    matched = True
+                            elif name.startswith("Core #") or name.startswith("CPU Core #"):
+                                self._cpu_core_sensors.append(s)
                                 matched = True
                             elif cpu_fallback is None:
                                 cpu_fallback = (hw, node, s)
@@ -178,10 +188,11 @@ class Sensors:
             self.computer = None
             self._hw_list = []
             self._sensors = {}
+            self._cpu_core_sensors = []
 
     def read(self):
-        d = {"cpu_temp": None, "gpu_temp": None, "gpu_hot": None,
-             "gpu_load": None, "vram_used": None, "vram_total": None}
+        d = {"cpu_temp": None, "cpu_hot": None, "gpu_temp": None, "gpu_hot": None,
+             "gpu_mem_temp": None, "gpu_load": None, "vram_used": None, "vram_total": None}
         if not self._hw_list:
             return d
         try:
@@ -191,9 +202,13 @@ class Sensors:
                 v = s.Value
                 if v is not None:
                     fv = float(v)
-                    if key == "cpu_temp" and fv <= 0:
+                    if key in ("cpu_temp", "cpu_hot") and fv <= 0:
                         continue
                     d[key] = fv
+            if d["cpu_hot"] is None and self._cpu_core_sensors:
+                vals = [float(s.Value) for s in self._cpu_core_sensors if s.Value is not None and float(s.Value) > 0]
+                if vals:
+                    d["cpu_hot"] = max(vals)
         except Exception:
             pass
         return d
@@ -207,6 +222,7 @@ class Sensors:
         self.computer = None
         self._hw_list = []
         self._sensors = {}
+        self._cpu_core_sensors = []
 
 
 class GpuProc:
