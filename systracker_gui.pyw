@@ -18,18 +18,20 @@ import time
 import tkinter as tk
 from collections import deque
 from operator import itemgetter
-from tkinter import messagebox, ttk
+from tkinter import colorchooser, messagebox, ttk
 
 import psutil
 import sv_ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from settings import get_autostart_mode, load_config, save_config, set_autostart_mode  # noqa: E402
+from settings import (  # noqa: E402
+    DEFAULT_TRAY_COLORS, get_autostart_mode, load_config, save_config, set_autostart_mode,
+)
 from systracker import (  # noqa: E402
     GpuProc, NCPU, Sensors, collect_procs, end_processes,
     fmt_dur, get_process_exe, group_procs, trim_working_set,
 )
-from tray import AUTOSTART_MODES, BADGE_MODES, TrayIcon  # noqa: E402
+from tray import TRAY_METRICS, TrayIcon  # noqa: E402
 
 POLL_UI_MS = 250   # lightweight check for new snapshots (no work unless seq changed)
 TOP_GROUPS = 35    # max top-level apps shown when not searching
@@ -57,7 +59,6 @@ _EMPTY_SENS = {"cpu_temp": None, "cpu_hot": None, "gpu_temp": None, "gpu_hot": N
 _SORT_GETTERS = {k: itemgetter(k) for k in ("cpu", "mem", "gpu")}
 _BLANK_ROW = ("", "", "", "", "", "")
 _SEARCH_HINT = "Search app or PID..."
-_REFRESH_OPTIONS = [(0.5, "Fast (0.5 s)"), (1.0, "Normal (1.0 s)"), (2.0, "Low Power (2.0 s)")]
 
 
 def resource_path(rel):
@@ -329,12 +330,314 @@ def get_work_area():
     return None
 
 
-def badge_temp_color(v):
-    return "#6ccb5f" if v < 60 else WARN if v < 80 else CRIT
+_METRIC_UIDS = {k: 10 + i for i, (k, _, _) in enumerate(TRAY_METRICS)}
+_METRIC_SHORT = {
+    "cpu_temp": "CPU °C",
+    "cpu": "CPU %",
+    "ram": "RAM %",
+    "gpu_temp": "GPU °C",
+    "gpu_hot": "Hotspot °C",
+    "gpu": "GPU %",
+}
 
 
-def badge_pct_color(v):
-    return "#4cc2ff" if v < 50 else WARN if v < 80 else CRIT
+class DarkMenu(tk.Toplevel):
+    """Crisp Windows 11 dark-mode context menu (avoids Win32 tk.Menu dark-on-dark bug)."""
+
+    _active = None
+
+    @classmethod
+    def close_active(cls):
+        if cls._active is not None:
+            try:
+                if cls._active.winfo_exists():
+                    cls._active.destroy()
+            except Exception:
+                pass
+            cls._active = None
+
+    def __init__(self, master, items, x, y):
+        DarkMenu.close_active()
+        DarkMenu._active = self
+        super().__init__(master)
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg="#4a4a4a")
+
+        inner = tk.Frame(self, bg=CARD, padx=4, pady=4)
+        inner.pack(padx=1, pady=1, fill="both", expand=True)
+
+        for item in items:
+            if item is None:
+                tk.Frame(inner, bg="#3f3f3f", height=1).pack(fill="x", padx=6, pady=4)
+            else:
+                text, cb = item
+                lbl = tk.Label(
+                    inner, text=text, bg=CARD, fg=FG,
+                    font=(FONT, 9), anchor="w", padx=12, pady=5, cursor="hand2",
+                )
+                lbl.pack(fill="x")
+                lbl.bind("<Enter>", lambda e, l=lbl: l.config(bg="#3d4250"))
+                lbl.bind("<Leave>", lambda e, l=lbl: l.config(bg=CARD))
+                lbl.bind("<Button-1>", lambda e, fn=cb: self._run(fn))
+
+        self.update_idletasks()
+        w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+        sw, sh = master.winfo_screenwidth(), master.winfo_screenheight()
+        px = max(4, min(int(x), sw - w - 4))
+        py = max(4, min(int(y), sh - h - 4))
+        self.geometry(f"+{px}+{py}")
+        self.lift()
+        self.focus_force()
+        self.bind("<FocusOut>", self._on_focus_out)
+        self.bind("<Escape>", lambda e: DarkMenu.close_active())
+
+    def _run(self, cb):
+        DarkMenu.close_active()
+        cb()
+
+    def _on_focus_out(self, _event=None):
+        def check():
+            if not self.winfo_exists():
+                return
+            f = self.focus_get()
+            if f is None or f.winfo_toplevel() is not self:
+                DarkMenu.close_active()
+        self.after(30, check)
+
+
+class SettingsPopup(tk.Toplevel):
+    """High-contrast Windows 11 dark Fluent popover for all systracker settings."""
+
+    _active = None
+
+    @classmethod
+    def close_active(cls):
+        if cls._active is not None:
+            try:
+                if cls._active.winfo_exists():
+                    cls._active.destroy()
+            except Exception:
+                pass
+            cls._active = None
+
+    def __init__(self, app, anchor_widget):
+        if SettingsPopup._active is not None:
+            try:
+                if SettingsPopup._active.winfo_exists():
+                    SettingsPopup.close_active()
+                    return
+            except Exception:
+                pass
+        DarkMenu.close_active()
+        SettingsPopup._active = self
+        super().__init__(app.root)
+        self.app = app
+        self._picking_color = False
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(bg="#4f545e")
+
+        body = tk.Frame(self, bg=CARD, padx=14, pady=12)
+        body.pack(padx=1, pady=1, fill="both", expand=True)
+
+        tk.Label(body, text="Settings", bg=CARD, fg=FG,
+                 font=(FONT_BIG, 12, "bold"), anchor="w").pack(fill="x", pady=(0, 8))
+
+        self._pill_groups = {}
+        self._build_pill_section(
+            body, "Start with Windows", "autostart",
+            [("off", "Off"), ("normal", "Normal"), ("minimized", "Minimized")],
+            app._autostart_mode, app.set_autostart, cols=3,
+        )
+        self._build_tray_section(body)
+        self._build_pill_section(
+            body, "Refresh Rate", "rate",
+            [(0.5, "0.5 s"), (1.0, "1.0 s"), (2.0, "2.0 s")],
+            app._refresh_sec, app.set_refresh_rate, cols=3,
+        )
+
+        tk.Frame(body, bg="#3f3f3f", height=1).pack(fill="x", pady=(8, 6))
+
+        self._toggles = {}
+        self._build_toggle(body, "close_to_tray", "Close (X) minimizes to tray",
+                           app._close_to_tray, app.toggle_close_to_tray)
+        self._build_toggle(body, "always_on_top", "Always on top",
+                           app._always_on_top, app.toggle_always_on_top)
+        self._build_toggle(body, "paused", "Pause live updates  (Space)",
+                           app._paused, app.toggle_pause)
+
+        tk.Frame(body, bg="#3f3f3f", height=1).pack(fill="x", pady=(6, 8))
+
+        foot = tk.Frame(body, bg=CARD)
+        foot.pack(fill="x")
+        self._action_btn(foot, "Reset widget pos", lambda: (app.widget.reset_position(), SettingsPopup.close_active()),
+                         FG, "#363942").pack(side="left")
+        self._action_btn(foot, "Exit  (Ctrl+Q)", lambda: (SettingsPopup.close_active(), app.close()),
+                         CRIT, "#3d282c").pack(side="right")
+
+        self.update_idletasks()
+        w, h = self.winfo_reqwidth(), self.winfo_reqheight()
+        sw, sh = app.root.winfo_screenwidth(), app.root.winfo_screenheight()
+        ax = anchor_widget.winfo_rootx() + anchor_widget.winfo_width() - w
+        ay = anchor_widget.winfo_rooty() + anchor_widget.winfo_height() + 4
+        px = max(8, min(ax, sw - w - 8))
+        py = max(8, min(ay, sh - h - 8))
+        self.geometry(f"+{px}+{py}")
+        self.lift()
+        self.focus_force()
+        self.bind("<FocusOut>", self._on_focus_out)
+        self.bind("<Escape>", lambda e: SettingsPopup.close_active())
+
+    def _build_tray_section(self, parent):
+        hdr = tk.Frame(parent, bg=CARD)
+        hdr.pack(fill="x", pady=(6, 4))
+        tk.Label(hdr, text="Taskbar Icons  (click ■ for RGB)", bg=CARD, fg="#b8bcc6",
+                 font=(FONT, 9, "bold"), anchor="w").pack(side="left")
+        reset_lbl = tk.Label(hdr, text="Reset colors", bg=CARD, fg="#4cc2ff",
+                             font=(FONT, 8), cursor="hand2")
+        reset_lbl.pack(side="right")
+        reset_lbl.bind("<Button-1>", lambda e: self._reset_colors())
+        reset_lbl.bind("<Enter>", lambda e: reset_lbl.config(fg="#8cdbff"))
+        reset_lbl.bind("<Leave>", lambda e: reset_lbl.config(fg="#4cc2ff"))
+
+        grid = tk.Frame(parent, bg=CARD)
+        grid.pack(fill="x", pady=(0, 6))
+        self._tray_tiles = {}
+        for idx, (key, full_label, _def_col) in enumerate(TRAY_METRICS):
+            r, c = divmod(idx, 2)
+            tile = tk.Frame(grid, bg="#343740", highlightthickness=1, cursor="hand2")
+            tile.grid(row=r, column=c, sticky="ew",
+                      padx=(0 if c == 0 else 6, 0), pady=(0 if r == 0 else 4, 0))
+            grid.columnconfigure(c, weight=1, uniform="tray_cols")
+
+            chk = tk.Label(tile, text="☐", bg="#343740", fg="#8e929c", font=(FONT, 10), padx=6, pady=4)
+            chk.pack(side="left")
+            lbl = tk.Label(tile, text=_METRIC_SHORT[key], bg="#343740", fg=FG,
+                           font=(FONT, 9), anchor="w", pady=4)
+            lbl.pack(side="left", fill="x", expand=True)
+            swatch = tk.Label(
+                tile, text="  ", bg=self.app._tray_colors[key], width=2,
+                cursor="hand2", highlightthickness=1, highlightbackground="#ffffff",
+            )
+            swatch.pack(side="right", padx=(4, 6), pady=4)
+
+            self._tray_tiles[key] = (tile, chk, lbl, swatch)
+            for w in (tile, chk, lbl):
+                w.bind("<Button-1>", lambda e, k=key: self._toggle_metric(k))
+            swatch.bind("<Button-1>", lambda e, k=key, nm=full_label: self._pick_color(k, nm))
+        self._paint_tray_tiles()
+
+    def _paint_tray_tiles(self):
+        active = set(self.app._tray_metrics)
+        for key, (tile, chk, lbl, swatch) in self._tray_tiles.items():
+            col = self.app._tray_colors[key]
+            on = key in active
+            bg = "#2b333d" if on else "#343740"
+            tile.config(bg=bg, highlightbackground=col if on else "#454954")
+            chk.config(text="☑" if on else "☐", bg=bg, fg=col if on else "#8e929c")
+            lbl.config(bg=bg, fg=FG if on else "#c8ccd4", font=(FONT, 9, "bold" if on else "normal"))
+            swatch.config(bg=col, highlightbackground="#ffffff" if on else "#777c87")
+
+    def _toggle_metric(self, key):
+        self.app.toggle_tray_metric(key)
+        self._paint_tray_tiles()
+
+    def _pick_color(self, key, label):
+        self._picking_color = True
+        try:
+            cur = self.app._tray_colors[key]
+            _rgb, hx = colorchooser.askcolor(color=cur, title=f"Taskbar RGB Color — {label}", parent=self)
+            if hx:
+                self.app.set_tray_color(key, hx.lower())
+                self._paint_tray_tiles()
+        finally:
+            self._picking_color = False
+            if self.winfo_exists():
+                self.lift()
+                self.focus_force()
+
+    def _reset_colors(self):
+        self.app.reset_tray_colors()
+        self._paint_tray_tiles()
+
+    def _build_pill_section(self, parent, title, group_key, options, current, callback, cols=3):
+        tk.Label(parent, text=title, bg=CARD, fg="#b8bcc6",
+                 font=(FONT, 9, "bold"), anchor="w").pack(fill="x", pady=(4, 4))
+        grid = tk.Frame(parent, bg=CARD)
+        grid.pack(fill="x", pady=(0, 4))
+        pills = {}
+        for idx, (val, label) in enumerate(options):
+            r, c = divmod(idx, cols)
+            btn = tk.Label(
+                grid, text=label, font=(FONT, 9), padx=10, pady=4,
+                cursor="hand2", highlightthickness=1,
+            )
+            btn.grid(row=r, column=c, sticky="ew", padx=(0 if c == 0 else 4, 0), pady=(0 if r == 0 else 4, 0))
+            grid.columnconfigure(c, weight=1, uniform=f"g_{group_key}")
+            pills[val] = btn
+            btn.bind("<Button-1>", lambda e, v=val, gk=group_key, cb=callback: self._pick_pill(gk, v, cb))
+            btn.bind("<Enter>", lambda e, b=btn, v=val, gk=group_key: self._hover_pill(gk, v, b, True))
+            btn.bind("<Leave>", lambda e, b=btn, v=val, gk=group_key: self._hover_pill(gk, v, b, False))
+        self._pill_groups[group_key] = {"pills": pills, "value": current}
+        self._paint_pills(group_key)
+
+    def _paint_pills(self, group_key):
+        g = self._pill_groups[group_key]
+        cur = g["value"]
+        for val, btn in g["pills"].items():
+            if val == cur:
+                btn.config(bg="#1d4d70", fg=FG, highlightbackground="#4cc2ff", font=(FONT, 9, "bold"))
+            else:
+                btn.config(bg="#343740", fg="#e8e8e8", highlightbackground="#454954", font=(FONT, 9))
+
+    def _hover_pill(self, group_key, val, btn, inside):
+        if val == self._pill_groups[group_key]["value"]:
+            return
+        btn.config(bg="#404450" if inside else "#343740")
+
+    def _pick_pill(self, group_key, val, cb):
+        cb(val)
+        self._pill_groups[group_key]["value"] = val
+        self._paint_pills(group_key)
+
+    def _build_toggle(self, parent, key, label, initial, callback):
+        row = tk.Frame(parent, bg=CARD, cursor="hand2")
+        row.pack(fill="x", pady=1)
+        box = tk.Label(row, text="☑" if initial else "☐", bg=CARD,
+                       fg="#4cc2ff" if initial else "#8e929c", font=(FONT, 11), padx=4, pady=3)
+        box.pack(side="left")
+        txt = tk.Label(row, text=label, bg=CARD, fg=FG, font=(FONT, 9), anchor="w", padx=4, pady=3)
+        txt.pack(side="left", fill="x", expand=True)
+        self._toggles[key] = [initial, box, row, txt]
+
+        def on_click(_e=None):
+            callback()
+            st = not self._toggles[key][0]
+            self._toggles[key][0] = st
+            box.config(text="☑" if st else "☐", fg="#4cc2ff" if st else "#8e929c")
+
+        for w in (row, box, txt):
+            w.bind("<Button-1>", on_click)
+            w.bind("<Enter>", lambda e, r=row, b=box, t=txt: (r.config(bg="#383c46"), b.config(bg="#383c46"), t.config(bg="#383c46")))
+            w.bind("<Leave>", lambda e, r=row, b=box, t=txt: (r.config(bg=CARD), b.config(bg=CARD), t.config(bg=CARD)))
+
+    def _action_btn(self, parent, text, cb, fg, bg):
+        btn = tk.Label(parent, text=text, bg=bg, fg=fg, font=(FONT, 9),
+                       padx=10, pady=5, cursor="hand2", highlightthickness=1, highlightbackground="#4a4e59")
+        btn.bind("<Button-1>", lambda e: cb())
+        btn.bind("<Enter>", lambda e: btn.config(bg="#454a57" if fg == FG else "#523238"))
+        btn.bind("<Leave>", lambda e: btn.config(bg=bg))
+        return btn
+
+    def _on_focus_out(self, _event=None):
+        def check():
+            if self._picking_color or not self.winfo_exists():
+                return
+            f = self.focus_get()
+            if f is None or f.winfo_toplevel() is not self:
+                SettingsPopup.close_active()
+        self.after(40, check)
 
 
 class MiniWidget(tk.Toplevel):
@@ -393,13 +696,6 @@ class MiniWidget(tk.Toplevel):
         close_btn.bind("<Leave>", lambda e: close_btn.config(fg=SUB))
 
         self._bind_drag(inner)
-
-        self._menu = tk.Menu(self, tearoff=0, bg=CARD, fg=FG,
-                             activebackground="#3d4250", activeforeground=FG, relief="flat")
-        self._menu.add_command(label="Show / Hide systracker", command=self._on_toggle)
-        self._menu.add_command(label="Reset corner position", command=self.reset_position)
-        self._menu.add_separator()
-        self._menu.add_command(label="Close widget", command=self._on_close)
         self.withdraw()
 
     def _bind_drag(self, widget):
@@ -410,10 +706,12 @@ class MiniWidget(tk.Toplevel):
         widget.bind("<Button-3>", self._show_menu)
 
     def _show_menu(self, event):
-        try:
-            self._menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            self._menu.grab_release()
+        DarkMenu(self, [
+            ("Show / Hide systracker", self._on_toggle),
+            ("Reset corner position", self.reset_position),
+            None,
+            ("Close widget", self._on_close),
+        ], event.x_root, event.y_root)
 
     def _start_drag(self, event):
         self._drag = (event.x_root - self.winfo_x(), event.y_root - self.winfo_y())
@@ -518,7 +816,8 @@ class App:
         self._hidden = bool(start_minimized)
         self._paused = False
         self._widget_visible = bool(self.cfg["widget_visible"])
-        self._badge_mode = self.cfg["badge_mode"]
+        self._tray_metrics = list(self.cfg["tray_metrics"])
+        self._tray_colors = dict(self.cfg["tray_colors"])
         self._refresh_sec = float(self.cfg["refresh_sec"])
         self._close_to_tray = bool(self.cfg["close_to_tray"])
         self._always_on_top = bool(self.cfg["always_on_top"])
@@ -650,9 +949,6 @@ class App:
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
 
-        self.menu = tk.Menu(root, tearoff=0, bg=CARD, fg=FG,
-                            activebackground="#3d4250", activeforeground=FG, relief="flat")
-
         self.status = ttk.Label(outer, text="Loading…", foreground=SUB)
         self.status.pack(anchor="w", pady=(6, 0))
 
@@ -674,8 +970,8 @@ class App:
             icon_path=icon_path,
             on_toggle_widget=lambda: self.root.after(0, self.toggle_widget),
             get_widget_visible=lambda: self._widget_visible,
-            on_badge_mode=lambda m: self.root.after(0, lambda mode=m: self.set_badge_mode(mode)),
-            get_badge_mode=lambda: self._badge_mode,
+            on_toggle_metric=lambda k: self.root.after(0, lambda key=k: self.toggle_tray_metric(key)),
+            get_tray_metrics=lambda: self._tray_metrics,
             on_autostart=lambda m: self.root.after(0, lambda mode=m: self.set_autostart(mode)),
             get_autostart=lambda: self._autostart_mode,
         )
@@ -695,7 +991,8 @@ class App:
 
     def _save_prefs(self):
         self.cfg["sort_key"] = self.sort_key
-        self.cfg["badge_mode"] = self._badge_mode
+        self.cfg["tray_metrics"] = list(self._tray_metrics)
+        self.cfg["tray_colors"] = dict(self._tray_colors)
         self.cfg["refresh_sec"] = self._refresh_sec
         self.cfg["widget_visible"] = self._widget_visible
         self.cfg["close_to_tray"] = self._close_to_tray
@@ -729,60 +1026,10 @@ class App:
         self.cfg["widget_pos"] = pos
         save_config(self.cfg)
 
-    # --- Settings Menu (⚙) ---
+    # --- Settings Popover (⚙) ---
 
     def _open_settings_menu(self):
-        m = tk.Menu(self.root, tearoff=0, bg=CARD, fg=FG,
-                    activebackground="#3d4250", activeforeground=FG, relief="flat")
-
-        auto_sub = tk.Menu(m, tearoff=0, bg=CARD, fg=FG,
-                           activebackground="#3d4250", activeforeground=FG, relief="flat")
-        auto_var = tk.StringVar(value=self._autostart_mode)
-        for key, label in AUTOSTART_MODES:
-            auto_sub.add_radiobutton(
-                label=label, variable=auto_var, value=key,
-                command=lambda k=key: self.set_autostart(k),
-            )
-        m.add_cascade(label="Start with Windows", menu=auto_sub)
-
-        badge_sub = tk.Menu(m, tearoff=0, bg=CARD, fg=FG,
-                            activebackground="#3d4250", activeforeground=FG, relief="flat")
-        badge_var = tk.StringVar(value=self._badge_mode)
-        for key, label in BADGE_MODES:
-            badge_sub.add_radiobutton(
-                label=label, variable=badge_var, value=key,
-                command=lambda k=key: self.set_badge_mode(k),
-            )
-        m.add_cascade(label="Taskbar Badge", menu=badge_sub)
-
-        rate_sub = tk.Menu(m, tearoff=0, bg=CARD, fg=FG,
-                           activebackground="#3d4250", activeforeground=FG, relief="flat")
-        rate_var = tk.DoubleVar(value=self._refresh_sec)
-        for sec, label in _REFRESH_OPTIONS:
-            rate_sub.add_radiobutton(
-                label=label, variable=rate_var, value=sec,
-                command=lambda s=sec: self.set_refresh_rate(s),
-            )
-        m.add_cascade(label="Refresh Rate", menu=rate_sub)
-
-        m.add_separator()
-        close_var = tk.BooleanVar(value=self._close_to_tray)
-        m.add_checkbutton(label="Close (X) minimizes to tray", variable=close_var,
-                          command=self.toggle_close_to_tray)
-        top_var = tk.BooleanVar(value=self._always_on_top)
-        m.add_checkbutton(label="Always on top", variable=top_var, command=self.toggle_always_on_top)
-        pause_var = tk.BooleanVar(value=self._paused)
-        m.add_checkbutton(label="Pause updates (Space)", variable=pause_var, command=self.toggle_pause)
-        m.add_separator()
-        m.add_command(label="Reset Mini Widget position", command=self.widget.reset_position)
-        m.add_command(label="Exit systracker (Ctrl+Q)", command=self.close)
-
-        x = self.settings_btn.winfo_rootx()
-        y = self.settings_btn.winfo_rooty() + self.settings_btn.winfo_height() + 2
-        try:
-            m.tk_popup(x, y)
-        finally:
-            m.grab_release()
+        SettingsPopup(self, self.settings_btn)
 
     def set_autostart(self, mode):
         ok, msg = set_autostart_mode(mode)
@@ -888,25 +1135,21 @@ class App:
         if not meta:
             return
         self.tree.selection_set(iid)
-        self.menu.delete(0, "end")
-
+        items = []
         is_multi = meta["kind"] == "group" and len(meta["pids"]) > 1
         if is_multi:
             lbl = "Collapse group" if meta["key"] in self.expanded else f"Expand ({len(meta['pids'])} processes)"
-            self.menu.add_command(label=lbl, command=lambda k=meta["key"]: self._toggle_group(k))
-            self.menu.add_separator()
+            items.append((lbl, lambda k=meta["key"]: self._toggle_group(k)))
+            items.append(None)
 
         end_lbl = f"End all {len(meta['pids'])} tasks ({meta['name']})" if is_multi else f"End task ({meta['name']})"
-        self.menu.add_command(label=end_lbl, command=lambda m=meta: self._act_end_task(m))
-        self.menu.add_command(label="Open file location", command=lambda m=meta: self._act_open_location(m))
-        self.menu.add_separator()
+        items.append((end_lbl, lambda m=meta: self._act_end_task(m)))
+        items.append(("Open file location", lambda m=meta: self._act_open_location(m)))
+        items.append(None)
         copy_lbl = "Copy app name" if is_multi else f"Copy PID ({meta['pids'][0]})"
-        self.menu.add_command(label=copy_lbl, command=lambda m=meta, multi=is_multi: self._act_copy(m, multi))
+        items.append((copy_lbl, lambda m=meta, multi=is_multi: self._act_copy(m, multi)))
 
-        try:
-            self.menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            self.menu.grab_release()
+        DarkMenu(self.root, items, event.x_root, event.y_root)
 
     def _act_end_task(self, meta):
         pids = meta["pids"]
@@ -939,6 +1182,8 @@ class App:
     # --- Tray & Mini Widget Show / Hide ---
 
     def hide_to_tray(self):
+        SettingsPopup.close_active()
+        DarkMenu.close_active()
         self._save_prefs()
         self._hidden = True
         self.root.withdraw()
@@ -980,8 +1225,29 @@ class App:
         else:
             self.show_widget()
 
-    def set_badge_mode(self, mode):
-        self._badge_mode = mode
+    def toggle_tray_metric(self, key):
+        if key not in DEFAULT_TRAY_COLORS:
+            return
+        if key in self._tray_metrics:
+            self._tray_metrics.remove(key)
+        else:
+            # Keep deterministic display order matching TRAY_METRICS
+            order = {k: i for i, (k, _, _) in enumerate(TRAY_METRICS)}
+            self._tray_metrics.append(key)
+            self._tray_metrics.sort(key=lambda k: order[k])
+        self._save_prefs()
+        if self.collector.snapshot:
+            self._update_tray(self.collector.snapshot)
+
+    def set_tray_color(self, key, hex_color):
+        if key in self._tray_colors:
+            self._tray_colors[key] = hex_color
+            self._save_prefs()
+            if self.collector.snapshot:
+                self._update_tray(self.collector.snapshot)
+
+    def reset_tray_colors(self):
+        self._tray_colors = dict(DEFAULT_TRAY_COLORS)
         self._save_prefs()
         if self.collector.snapshot:
             self._update_tray(self.collector.snapshot)
@@ -994,31 +1260,31 @@ class App:
         if ct is not None:
             t_parts.append(f"CPU {ct:.0f}°C" + (f"/{ch:.0f}°C" if ch is not None and abs(ch - ct) >= 2 else ""))
         if gt is not None:
-            t_parts.append(f"GPU {gt:.0f}°C" + (f" (hot {gh:.0f}°C)" if gh is not None else ""))
-        tip = f"systracker — CPU {s['cpu']:.0f}% | RAM {s['ram'].percent:.0f}% | GPU {s['gpu_pct']:.0f}%"
+            t_parts.append(f"GPU {gt:.0f}°C" + (f" (Hotspot {gh:.0f}°C)" if gh is not None else ""))
+        summary = f"CPU {s['cpu']:.0f}% · RAM {s['ram'].percent:.0f}% · GPU {s['gpu_pct']:.0f}%"
         if t_parts:
-            tip += " | " + " · ".join(t_parts)
+            summary += " | " + " · ".join(t_parts)
 
-        mode = self._badge_mode
-        b_text, b_color = None, None
-        if mode == "auto":
-            if ct is not None:
-                b_text, b_color = f"{min(99, int(round(ct)))}°", badge_temp_color(ct)
-            elif gt is not None:
-                b_text, b_color = f"{min(99, int(round(gt)))}°", badge_temp_color(gt)
-            else:
-                b_text, b_color = f"{min(99, int(round(s['cpu'])))}%", badge_pct_color(s["cpu"])
-        elif mode == "cpu_temp":
-            b_text, b_color = (f"{min(99, int(round(ct)))}°", badge_temp_color(ct)) if ct is not None else ("--", SUB)
-        elif mode == "gpu_temp":
-            b_text, b_color = (f"{min(99, int(round(gt)))}°", badge_temp_color(gt)) if gt is not None else ("--", SUB)
-        elif mode == "gpu_hot":
-            b_text, b_color = (f"{min(99, int(round(gh)))}°", badge_temp_color(gh)) if gh is not None else ("--", SUB)
-        elif mode == "cpu":
-            b_text, b_color = f"{min(99, int(round(s['cpu'])))}%", badge_pct_color(s["cpu"])
-        elif mode == "ram":
-            b_text, b_color = f"{min(99, int(round(s['ram'].percent)))}%", badge_pct_color(s["ram"].percent)
-        self.tray.update(tip, b_text, b_color)
+        if not self._tray_metrics:
+            self.tray.sync([(1, f"systracker — {summary}", None, None)])
+            return
+
+        vals = {
+            "cpu_temp": (f"{min(99, int(round(ct)))}" if ct is not None else "--",
+                         f"CPU Temp: {ct:.0f}°C" if ct is not None else "CPU Temp: n/a"),
+            "cpu": (f"{min(99, int(round(s['cpu'])))}", f"CPU Usage: {s['cpu']:.0f}%"),
+            "ram": (f"{min(99, int(round(s['ram'].percent)))}", f"RAM Usage: {s['ram'].percent:.0f}%"),
+            "gpu_temp": (f"{min(99, int(round(gt)))}" if gt is not None else "--",
+                         f"GPU Core: {gt:.0f}°C" if gt is not None else "GPU Core: n/a"),
+            "gpu_hot": (f"{min(99, int(round(gh)))}" if gh is not None else "--",
+                        f"GPU Hotspot: {gh:.0f}°C" if gh is not None else "GPU Hotspot: n/a"),
+            "gpu": (f"{min(99, int(round(s['gpu_pct'])))}", f"GPU Usage: {s['gpu_pct']:.0f}%"),
+        }
+        entries = []
+        for key in self._tray_metrics:
+            txt, head = vals[key]
+            entries.append((_METRIC_UIDS[key], f"{head} | {summary}", txt, self._tray_colors[key]))
+        self.tray.sync(entries)
 
     # --- Main Refresh ---
 
@@ -1121,9 +1387,9 @@ class App:
             gt, gh, gm = sens["gpu_temp"], sens["gpu_hot"], sens["gpu_mem_temp"]
             hot = gh or gt
             if gm is not None and gt is not None and gh is not None:
-                gpu_t_line = f"Core {gt:.0f}° · hot {gh:.0f}° · mem {gm:.0f}°"
+                gpu_t_line = f"Core {gt:.0f}° · Hotspot {gh:.0f}° · Mem {gm:.0f}°"
             else:
-                gpu_t_line = f"Core {temp_str(gt)}  ·  hot {temp_str(gh)}"
+                gpu_t_line = f"Core {temp_str(gt)}  ·  Hotspot {temp_str(gh)}"
             c["GPU"].set_line(0, gpu_t_line, temp_color(hot))
             vram = (f"Dedicated   {sens['vram_used'] / 1024:.1f} / {sens['vram_total'] / 1024:.1f} GB"
                     if sens["vram_used"] is not None and sens["vram_total"] else "Dedicated   —")
@@ -1169,6 +1435,8 @@ class App:
         self._after_id = self.root.after(POLL_UI_MS, self.tick)
 
     def close(self):
+        SettingsPopup.close_active()
+        DarkMenu.close_active()
         if self._after_id is not None:
             try:
                 self.root.after_cancel(self._after_id)

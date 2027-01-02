@@ -1,6 +1,6 @@
 ; Inno Setup script for systracker (open-source Windows 11 system monitor)
 #define MyAppName "systracker"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "mayberozolsky"
 #define MyAppURL "https://github.com/mayberozolsky/systracker"
 #define MyAppExeName "systracker.exe"

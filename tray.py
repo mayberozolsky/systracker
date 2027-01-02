@@ -35,32 +35,185 @@ DIB_RGB_COLORS = 0
 LRESULT = ctypes.c_ssize_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
 
-# Crisp 5x7 pixel font for taskbar badge (digits 0-9, degree, percent, dash)
-_FONT_5X7 = {
-    "0": ("01110", "10001", "10011", "10101", "11001", "10001", "01110"),
-    "1": ("00100", "01100", "00100", "00100", "00100", "00100", "01110"),
-    "2": ("01110", "10001", "00001", "00110", "01000", "10000", "11111"),
-    "3": ("01110", "10001", "00001", "00110", "00001", "10001", "01110"),
-    "4": ("00010", "00110", "01010", "10010", "11111", "00010", "00010"),
-    "5": ("11111", "10000", "11110", "00001", "00001", "10001", "01110"),
-    "6": ("00110", "01000", "10000", "11110", "10001", "10001", "01110"),
-    "7": ("11111", "00001", "00010", "00100", "01000", "01000", "01000"),
-    "8": ("01110", "10001", "10001", "01110", "10001", "10001", "01110"),
-    "9": ("01110", "10001", "10001", "01111", "00001", "00010", "01100"),
-    "°": ("010", "101", "010", "000", "000", "000", "000"),
-    "%": ("10001", "00010", "00100", "01000", "10001", "00000", "00000"),
-    "-": ("00000", "00000", "00000", "11111", "00000", "00000", "00000"),
+# Crisp 7x13 bold 2px-stroke pixel font tailored for native 16x16 Windows tray icons (zero downscaling blur)
+_FONT_7X13 = {
+    "0": (
+        "0111110",
+        "1111111",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1111111",
+        "0111110",
+    ),
+    "1": (
+        "0001100",
+        "0011100",
+        "0111100",
+        "0001100",
+        "0001100",
+        "0001100",
+        "0001100",
+        "0001100",
+        "0001100",
+        "0001100",
+        "0001100",
+        "0111111",
+        "0111111",
+    ),
+    "2": (
+        "0111110",
+        "1111111",
+        "1100011",
+        "0000011",
+        "0000110",
+        "0001100",
+        "0011000",
+        "0110000",
+        "1100000",
+        "1100000",
+        "1100000",
+        "1111111",
+        "1111111",
+    ),
+    "3": (
+        "0111110",
+        "1111111",
+        "1100011",
+        "0000011",
+        "0000011",
+        "0011110",
+        "0011110",
+        "0000011",
+        "0000011",
+        "0000011",
+        "1100011",
+        "1111111",
+        "0111110",
+    ),
+    "4": (
+        "0001110",
+        "0011110",
+        "0110110",
+        "1100110",
+        "1100110",
+        "1100110",
+        "1111111",
+        "1111111",
+        "0000110",
+        "0000110",
+        "0000110",
+        "0000110",
+        "0000110",
+    ),
+    "5": (
+        "1111111",
+        "1111111",
+        "1100000",
+        "1100000",
+        "1111110",
+        "1111111",
+        "0000011",
+        "0000011",
+        "0000011",
+        "0000011",
+        "1100011",
+        "1111111",
+        "0111110",
+    ),
+    "6": (
+        "0011110",
+        "0111110",
+        "1100000",
+        "1100000",
+        "1100000",
+        "1111110",
+        "1111111",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1111111",
+        "0111110",
+    ),
+    "7": (
+        "1111111",
+        "1111111",
+        "0000011",
+        "0000011",
+        "0000110",
+        "0000110",
+        "0001100",
+        "0001100",
+        "0011000",
+        "0011000",
+        "0011000",
+        "0011000",
+        "0011000",
+    ),
+    "8": (
+        "0111110",
+        "1111111",
+        "1100011",
+        "1100011",
+        "1100011",
+        "0111110",
+        "0111110",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1111111",
+        "0111110",
+    ),
+    "9": (
+        "0111110",
+        "1111111",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1111111",
+        "0111111",
+        "0000011",
+        "0000011",
+        "0000011",
+        "0000110",
+        "0111110",
+        "0111100",
+    ),
+    "-": (
+        "0000000",
+        "0000000",
+        "0000000",
+        "0000000",
+        "0000000",
+        "1111110",
+        "1111110",
+        "0000000",
+        "0000000",
+        "0000000",
+        "0000000",
+        "0000000",
+        "0000000",
+    ),
 }
 
-BADGE_MODES = [
-    ("auto", "Auto Temp (CPU / GPU)"),
-    ("cpu_temp", "CPU Temperature"),
-    ("gpu_temp", "GPU Core Temp"),
-    ("gpu_hot", "GPU Hotspot Temp"),
-    ("cpu", "CPU Usage %"),
-    ("ram", "RAM Usage %"),
-    ("icon", "App Icon Only"),
+# Multi-icon taskbar metrics: (key, display_label, default_rgb_hex)
+TRAY_METRICS = [
+    ("cpu_temp", "CPU Temp", "#4cc2ff"),
+    ("cpu", "CPU %", "#6ef07a"),
+    ("ram", "RAM %", "#c08bff"),
+    ("gpu_temp", "GPU Core", "#2dd4bf"),
+    ("gpu_hot", "GPU Hotspot", "#ff9f43"),
+    ("gpu", "GPU %", "#f472b6"),
 ]
+DEFAULT_TRAY_COLORS = {k: col for k, _, col in TRAY_METRICS}
 
 AUTOSTART_MODES = [
     ("off", "Off"),
@@ -166,6 +319,8 @@ user32.LoadIconW.argtypes = [wt.HINSTANCE, ctypes.c_void_p]
 user32.LoadIconW.restype = wt.HICON
 user32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
 user32.LoadImageW.restype = wt.HANDLE
+user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+user32.GetSystemMetrics.restype = ctypes.c_int
 user32.CreateIconIndirect.argtypes = [ctypes.POINTER(ICONINFO)]
 user32.CreateIconIndirect.restype = wt.HICON
 user32.DestroyIcon.argtypes = [wt.HICON]
@@ -187,57 +342,77 @@ shell32.ExtractIconExW.argtypes = [
 shell32.ExtractIconExW.restype = wt.UINT
 
 
-def _render_badge_icon(text, hex_color):
-    """Render a 32x32 BGRA HICON with a dark rounded badge and crisp colored digits."""
-    size = 32
+def _render_badge_bgra(text, hex_color, size=None):
+    """Build raw BGRA pixel buffer for Core Temp-style big bold taskbar digits.
+
+    Renders directly at the Windows system small-icon size (e.g. 16x16 at 100% DPI,
+    24x24 at 150% DPI) with no border or unit symbol so the 2 digits fill the slot.
+    """
+    if size is None:
+        size = max(16, min(64, user32.GetSystemMetrics(49) or 16))  # SM_CXSMICON
     r = int(hex_color[1:3], 16)
     g = int(hex_color[3:5], 16)
     b = int(hex_color[5:7], 16)
     fg = bytes((b, g, r, 255))
-    bg = bytes((38, 32, 27, 255))      # #1b2026 dark pill (legible on light & dark taskbars)
-    border = bytes((78, 68, 58, 255))  # #3a444e subtle border
+    shadow = bytes((10, 10, 10, 235))  # crisp dark shadow so digits pop on light & dark taskbars
 
-    buf = bytearray(size * size * 4)
-    rad = 6.0
-    for y in range(size):
-        for x in range(size):
-            dx = max(0.0, rad - x, x - (size - 1 - rad))
-            dy = max(0.0, rad - y, y - (size - 1 - rad))
-            dist = (dx * dx + dy * dy) ** 0.5
-            if dist <= rad:
-                i = (y * size + x) * 4
-                buf[i:i + 4] = border if dist > rad - 1.4 else bg
+    # Keep only digits/dashes (max 2 chars so each digit gets full 7x13 bold width)
+    clean = "".join(ch for ch in str(text) if ch in _FONT_7X13)[:2] or "--"
+    glyphs = [_FONT_7X13[ch] for ch in clean]
 
-    # Thin colored accent bar at the bottom of the pill
-    for y in range(size - 4, size - 2):
-        for x in range(4, size - 4):
-            i = (y * size + x) * 4
-            buf[i:i + 4] = fg
-
-    glyphs = [_FONT_5X7.get(ch, _FONT_5X7["-"]) for ch in text[:3]]
-    scale = 2 if sum(len(gl[0]) for gl in glyphs) * 2 + (len(glyphs) - 1) * 2 <= size - 4 else 1
-    gap = 2 if scale == 2 else 1
-    total_w = sum(len(gl[0]) * scale for gl in glyphs) + gap * max(0, len(glyphs) - 1)
-    total_h = 7 * scale
-    ox = max(1, (size - total_w) // 2)
-    oy = max(1, (size - 4 - total_h) // 2)
+    # Compose on a crisp 16x16 master bitmap (7 + 2 + 7 = 16 px wide, 13 px tall)
+    base = 16
+    fg_mask = [[False] * base for _ in range(base)]
+    gap = 2
+    total_w = len(glyphs) * 7 + gap * max(0, len(glyphs) - 1)
+    ox = max(0, (base - total_w) // 2)
+    oy = 1  # y = 1..13 (leaves 1px top & 2px bottom for drop shadow)
 
     cx = ox
     for gl in glyphs:
-        gw = len(gl[0])
         for ry, row in enumerate(gl):
+            py = oy + ry
             for rx, ch in enumerate(row):
                 if ch == "1":
-                    for sy in range(scale):
-                        py = oy + ry * scale + sy
-                        if 0 <= py < size:
-                            for sx in range(scale):
-                                px = cx + rx * scale + sx
-                                if 0 <= px < size:
-                                    i = (py * size + px) * 4
-                                    buf[i:i + 4] = fg
-        cx += gw * scale + gap
+                    px = cx + rx
+                    if 0 <= px < base and 0 <= py < base:
+                        fg_mask[py][px] = True
+        cx += 7 + gap
 
+    buf16 = bytearray(base * base * 4)
+    # Draw subtle 1px drop-shadow first (offset +1, +1)
+    for y in range(base):
+        for x in range(base):
+            if fg_mask[y][x]:
+                sx, sy = x + 1, y + 1
+                if sx < base and sy < base and not fg_mask[sy][sx]:
+                    i = (sy * base + sx) * 4
+                    buf16[i:i + 4] = shadow
+    # Draw bright bold foreground digits
+    for y in range(base):
+        for x in range(base):
+            if fg_mask[y][x]:
+                i = (y * base + x) * 4
+                buf16[i:i + 4] = fg
+
+    if size == base:
+        return size, buf16
+
+    # Crisp nearest-neighbor scale for high-DPI taskbars (20x20, 24x24, 32x32)
+    buf = bytearray(size * size * 4)
+    for y in range(size):
+        sy = (y * base) // size
+        for x in range(size):
+            sx = (x * base) // size
+            si = (sy * base + sx) * 4
+            di = (y * size + x) * 4
+            buf[di:di + 4] = buf16[si:si + 4]
+    return size, buf
+
+
+def _render_badge_icon(text, hex_color):
+    """Render native-DPI BGRA HICON for the Windows taskbar notification area."""
+    size, buf = _render_badge_bgra(text, hex_color)
     bmi = BITMAPINFOHEADER()
     bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
     bmi.biWidth = size
@@ -261,11 +436,11 @@ def _render_badge_icon(text, hex_color):
 
 
 class TrayIcon:
-    """Windows notification area icon with live numeric badge, mini-widget toggle, and menu."""
+    """Windows notification area manager supporting multiple simultaneous live metric icons."""
 
     def __init__(self, tooltip, on_toggle, on_exit, icon_path=None,
                  on_toggle_widget=None, get_widget_visible=None,
-                 on_badge_mode=None, get_badge_mode=None,
+                 on_toggle_metric=None, get_tray_metrics=None,
                  on_autostart=None, get_autostart=None):
         self._tooltip = tooltip[:127]
         self._on_toggle = on_toggle
@@ -273,17 +448,15 @@ class TrayIcon:
         self._icon_path = icon_path
         self._on_toggle_widget = on_toggle_widget
         self._get_widget_visible = get_widget_visible or (lambda: False)
-        self._on_badge_mode = on_badge_mode
-        self._get_badge_mode = get_badge_mode or (lambda: "auto")
+        self._on_toggle_metric = on_toggle_metric
+        self._get_tray_metrics = get_tray_metrics or (lambda: [])
         self._on_autostart = on_autostart
         self._get_autostart = get_autostart or (lambda: "off")
 
         self._hwnd = None
         self._base_icon = None
         self._base_owned = False
-        self._dyn_icon = None
-        self._badge_key = None
-        self._nid = None
+        self._icons = {}  # uid -> {"nid": NOTIFYICONDATAW, "hicon": HICON, "key": (txt, col), "tip": str}
         self._lock = threading.Lock()
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -312,13 +485,13 @@ class TrayIcon:
             if self._on_toggle_widget:
                 flags = MF_STRING | (MF_CHECKED if self._get_widget_visible() else 0)
                 user32.AppendMenuW(menu, flags, 2, "Corner Mini Widget")
-            if self._on_badge_mode:
+            if self._on_toggle_metric:
                 sub = user32.CreatePopupMenu()
-                cur_mode = self._get_badge_mode()
-                for idx, (key, label) in enumerate(BADGE_MODES, start=10):
-                    flags = MF_STRING | (MF_CHECKED if key == cur_mode else 0)
+                active = set(self._get_tray_metrics())
+                for idx, (key, label, _col) in enumerate(TRAY_METRICS, start=10):
+                    flags = MF_STRING | (MF_CHECKED if key in active else 0)
                     user32.AppendMenuW(sub, flags, idx, label)
-                user32.AppendMenuW(menu, MF_POPUP, sub, "Taskbar Badge")
+                user32.AppendMenuW(menu, MF_POPUP, sub, "Taskbar Icons")
             if self._on_autostart:
                 sub_auto = user32.CreatePopupMenu()
                 cur_auto = self._get_autostart()
@@ -338,15 +511,37 @@ class TrayIcon:
                 self._on_toggle()
             elif cmd == 2 and self._on_toggle_widget:
                 self._on_toggle_widget()
-            elif 10 <= cmd < 10 + len(BADGE_MODES) and self._on_badge_mode:
-                self._on_badge_mode(BADGE_MODES[cmd - 10][0])
+            elif 10 <= cmd < 10 + len(TRAY_METRICS) and self._on_toggle_metric:
+                self._on_toggle_metric(TRAY_METRICS[cmd - 10][0])
             elif 30 <= cmd < 30 + len(AUTOSTART_MODES) and self._on_autostart:
                 self._on_autostart(AUTOSTART_MODES[cmd - 30][0])
             elif cmd == 99:
                 self._on_exit()
         finally:
-            # Destroying the parent popup menu also destroys its attached submenus.
             user32.DestroyMenu(menu)
+
+    def _add_icon_locked(self, uid, tip, text, color):
+        hicon = _render_badge_icon(text, color) if (text and color) else self._base_icon
+        if not hicon:
+            hicon = self._base_icon
+        nid = NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = self._hwnd
+        nid.uID = uid
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+        nid.uCallbackMessage = WM_TRAY
+        nid.hIcon = hicon
+        nid.szTip = tip[:127]
+        shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+        self._icons[uid] = {"nid": nid, "hicon": hicon, "key": (text, color), "tip": tip[:127]}
+
+    def _remove_icon_locked(self, uid):
+        info = self._icons.pop(uid, None)
+        if not info:
+            return
+        shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(info["nid"]))
+        if info["hicon"] and info["hicon"] != self._base_icon:
+            user32.DestroyIcon(info["hicon"])
 
     def _run(self):
         hinst = kernel32.GetModuleHandleW(None)
@@ -365,11 +560,8 @@ class TrayIcon:
                 return 0
             if msg == WM_DESTROY:
                 with self._lock:
-                    if self._nid is not None:
-                        shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid))
-                    if self._dyn_icon:
-                        user32.DestroyIcon(self._dyn_icon)
-                        self._dyn_icon = None
+                    for uid in list(self._icons):
+                        self._remove_icon_locked(uid)
                     if self._base_owned and self._base_icon:
                         user32.DestroyIcon(self._base_icon)
                         self._base_icon = None
@@ -388,16 +580,8 @@ class TrayIcon:
         self._hwnd = hwnd
         self._base_icon = self._load_base_icon()
         if hwnd:
-            nid = NOTIFYICONDATAW()
-            nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
-            nid.hWnd = hwnd
-            nid.uID = 1
-            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
-            nid.uCallbackMessage = WM_TRAY
-            nid.hIcon = self._base_icon
-            nid.szTip = self._tooltip
-            self._nid = nid
-            shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+            with self._lock:
+                self._add_icon_locked(1, self._tooltip, None, None)
         self._ready.set()
 
         msg = wt.MSG()
@@ -405,34 +589,50 @@ class TrayIcon:
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
 
-    def update(self, tooltip, badge_text=None, badge_color=None):
-        """Update tooltip and (only if changed) the live numeric taskbar icon."""
-        if not self._hwnd or self._nid is None:
+    def sync(self, entries):
+        """Sync active taskbar icons to `entries`: list of (uid, tooltip, text_or_None, color_or_None)."""
+        if not self._hwnd:
             return
+        if not entries:
+            entries = [(1, self._tooltip, None, None)]
+        wanted = {e[0] for e in entries}
         with self._lock:
             try:
-                flags = NIF_TIP
-                self._nid.szTip = tooltip[:127]
-                key = (badge_text, badge_color)
-                old_dyn = None
-                if key != self._badge_key:
-                    self._badge_key = key
-                    if badge_text and badge_color:
-                        new_icon = _render_badge_icon(badge_text, badge_color)
-                        if new_icon:
-                            old_dyn = self._dyn_icon
-                            self._dyn_icon = new_icon
-                            self._nid.hIcon = new_icon
-                            flags |= NIF_ICON
-                    else:
-                        old_dyn = self._dyn_icon
-                        self._dyn_icon = None
-                        self._nid.hIcon = self._base_icon
+                for uid in list(self._icons):
+                    if uid not in wanted:
+                        self._remove_icon_locked(uid)
+                for uid, tip, text, color in entries:
+                    tip_s = tip[:127]
+                    info = self._icons.get(uid)
+                    if info is None:
+                        self._add_icon_locked(uid, tip_s, text, color)
+                        continue
+                    key = (text, color)
+                    icon_changed = key != info["key"]
+                    tip_changed = tip_s != info["tip"]
+                    if not icon_changed and not tip_changed:
+                        continue
+                    nid = info["nid"]
+                    flags = 0
+                    old_dyn = None
+                    if tip_changed:
+                        nid.szTip = tip_s
+                        info["tip"] = tip_s
+                        flags |= NIF_TIP
+                    if icon_changed:
+                        new_icon = _render_badge_icon(text, color) if (text and color) else self._base_icon
+                        if not new_icon:
+                            new_icon = self._base_icon
+                        if info["hicon"] and info["hicon"] != self._base_icon:
+                            old_dyn = info["hicon"]
+                        nid.hIcon = new_icon
+                        info["hicon"] = new_icon
+                        info["key"] = key
                         flags |= NIF_ICON
-                self._nid.uFlags = flags
-                shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(self._nid))
-                if old_dyn:
-                    user32.DestroyIcon(old_dyn)
+                    nid.uFlags = flags
+                    shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
+                    if old_dyn:
+                        user32.DestroyIcon(old_dyn)
             except Exception:
                 pass
 

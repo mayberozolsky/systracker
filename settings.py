@@ -8,9 +8,19 @@ import tempfile
 import winreg
 from xml.sax.saxutils import escape as xml_escape
 
+DEFAULT_TRAY_COLORS = {
+    "cpu_temp": "#4cc2ff",  # cyan
+    "cpu": "#6ef07a",       # green
+    "ram": "#c08bff",       # purple
+    "gpu_temp": "#2dd4bf",  # teal
+    "gpu_hot": "#ff9f43",   # orange
+    "gpu": "#f472b6",       # pink
+}
+
 DEFAULTS = {
     "sort_key": "cpu",
-    "badge_mode": "auto",
+    "tray_metrics": ["cpu", "ram", "gpu_hot"],
+    "tray_colors": dict(DEFAULT_TRAY_COLORS),
     "refresh_sec": 1.0,
     "widget_visible": False,
     "widget_pos": None,       # [x, y] or None (auto-dock bottom-right)
@@ -64,7 +74,21 @@ def load_config():
             data = {}
     except Exception:
         data = {}
-    return {**DEFAULTS, **data}
+    cfg = {**DEFAULTS, **data}
+    # Merge tray_colors with defaults and validate hex strings
+    saved_cols = data.get("tray_colors") if isinstance(data.get("tray_colors"), dict) else {}
+    colors = dict(DEFAULT_TRAY_COLORS)
+    for k, v in saved_cols.items():
+        if k in colors and isinstance(v, str) and len(v) == 7 and v.startswith("#"):
+            colors[k] = v
+    cfg["tray_colors"] = colors
+    # Validate tray_metrics list (keep only known metric keys, preserving order)
+    raw_m = cfg.get("tray_metrics")
+    if isinstance(raw_m, list):
+        cfg["tray_metrics"] = [k for k in raw_m if k in DEFAULT_TRAY_COLORS]
+    else:
+        cfg["tray_metrics"] = list(DEFAULTS["tray_metrics"])
+    return cfg
 
 
 def save_config(cfg):
