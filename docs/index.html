@@ -1,0 +1,1101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>systracker — Lightweight Windows 11 System &amp; Temperature Monitor</title>
+  <meta name="description" content="A quiet, fast Windows 11 system monitor with CPU/GPU/Hotspot temps, customizable RGB taskbar meters, and Task Manager-style app grouping — at ~16 MB RAM." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="systracker" />
+  <meta property="og:description" content="Lightweight Windows 11 system monitor with CPU/GPU/Hotspot temps, customizable RGB taskbar meters, and Task Manager-style app grouping." />
+  <meta property="og:url" content="https://mayberozolsky.github.io/systracker/" />
+  <meta property="og:image" content="https://mayberozolsky.github.io/systracker/screenshot.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/png" href="logo.png" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #111113;
+      --canvas: #161619;
+      --surface: #1c1c20;
+      --raised: #242429;
+      --border: #2a2a31;
+      --border-strong: #3f3f46;
+      --text: #f4f4f5;
+      --text-secondary: #a1a1aa;
+      --text-muted: #71717a;
+      --signal: #4cc2ff;
+      --purple: #c08bff;
+      --green: #6ef07a;
+      --orange: #ff9f43;
+      --radius: 10px;
+      accent-color: var(--signal);
+      scrollbar-color: #3f3f46 #111113;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--text); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--raised);
+      border: 1px solid var(--border);
+      padding: 0.12rem 0.4rem;
+      border-radius: 5px;
+      color: var(--text);
+    }
+
+    .container {
+      width: min(1020px, calc(100% - 2.25rem));
+      margin-inline: auto;
+    }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(17, 17, 19, 0.9);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding-block: 0.8rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      font-weight: 700;
+      font-size: 0.98rem;
+    }
+
+    .brand img { width: 26px; height: 26px; border-radius: 6px; }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 1.35rem;
+      font-size: 0.88rem;
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .nav-links a { color: var(--text-secondary); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.64rem 1.2rem;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.9rem;
+      border: 1px solid transparent;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background-color 0.14s ease, border-color 0.14s ease;
+    }
+
+    .btn:focus-visible,
+    .tab-btn:focus-visible,
+    .copy-btn:focus-visible,
+    .swatch-input:focus-visible {
+      outline: 2px solid var(--signal);
+      outline-offset: 2px;
+    }
+
+    .btn-primary { background: var(--text); color: var(--bg); }
+    .btn-primary:hover { background: #e4e4e7; text-decoration: none; }
+
+    .btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border-strong); }
+    .btn-secondary:hover { background: var(--raised); border-color: #52525b; text-decoration: none; }
+
+    .btn-sm { padding: 0.42rem 0.85rem; font-size: 0.83rem; }
+
+    .hero { padding: 4rem 0 3rem; }
+    .hero-copy { max-width: 700px; }
+
+    h1 {
+      margin: 0 0 0.9rem;
+      font-size: clamp(2rem, 4.2vw, 3rem);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+    }
+
+    .lead {
+      margin: 0 0 1.65rem;
+      color: var(--text-secondary);
+      font-size: 1.02rem;
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.7rem;
+      margin-bottom: 0.8rem;
+    }
+
+    .meta-line {
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    .showcase {
+      margin-top: 2.25rem;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.85rem;
+    }
+
+    .showcase-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      margin-bottom: 0.8rem;
+    }
+
+    .showcase-tabs {
+      display: inline-flex;
+      gap: 0.25rem;
+      background: var(--bg);
+      padding: 0.25rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+
+    .tab-btn {
+      background: transparent;
+      border: 0;
+      color: var(--text-secondary);
+      padding: 0.38rem 0.85rem;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 0.84rem;
+      cursor: pointer;
+    }
+
+    .tab-btn[aria-selected="true"] { background: var(--text); color: var(--bg); }
+
+    .showcase-caption {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+
+    .showcase-stage {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 360px;
+      background: #0e0e11;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      padding: 0.75rem;
+      overflow: hidden;
+    }
+
+    .showcase-stage img {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      border-radius: 6px;
+    }
+
+    .showcase-stage img.is-full { width: 100%; }
+    .showcase-stage img.is-compact { width: auto; max-height: 560px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55); }
+
+    section {
+      padding: 3.2rem 0;
+      border-top: 1px solid var(--border);
+    }
+
+    section.hero { border-top: 0; }
+
+    h2 {
+      font-size: clamp(1.35rem, 2.5vw, 1.8rem);
+      margin: 0 0 0.5rem;
+      letter-spacing: -0.02em;
+    }
+
+    .section-sub {
+      color: var(--text-secondary);
+      margin: 0 0 1.75rem;
+      max-width: 64ch;
+      font-size: 0.95rem;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1rem;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.2rem;
+    }
+
+    .card h3 { margin: 0 0 0.35rem; font-size: 0.98rem; }
+    .card p { margin: 0; color: var(--text-secondary); font-size: 0.9rem; }
+
+    .step-label {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.76rem;
+      color: var(--signal);
+      margin-bottom: 0.45rem;
+      display: block;
+    }
+
+    /* Interactive Taskbar Tray Sandbox */
+    .sandbox {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.4rem;
+      display: grid;
+      gap: 1.25rem;
+    }
+
+    .taskbar-stage {
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      background: linear-gradient(135deg, #17202e 0%, #141720 60%, #1a1824 100%);
+      padding: 1.25rem 1.25rem 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.9rem;
+    }
+
+    .taskbar-stage.light-wall {
+      background: linear-gradient(135deg, #dbeafe 0%, #e4e9f2 60%, #e9e4f5 100%);
+    }
+
+    .mini-pill-preview {
+      align-self: flex-end;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.6rem;
+      background: #1f2024;
+      border: 1px solid #3d3d3d;
+      border-radius: 4px;
+      padding: 0.32rem 0.7rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: #ffffff;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    .mini-pill-preview .lbl { color: #9d9d9d; font-size: 0.72rem; margin-right: 0.2rem; }
+    .mini-pill-preview .sep { color: #3d3d3d; }
+
+    .win11-taskbar {
+      margin-inline: -1.25rem;
+      height: 46px;
+      padding: 0 1rem;
+      background: rgba(24, 24, 28, 0.92);
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      color: #f4f4f5;
+      font-size: 0.76rem;
+    }
+
+    .win11-taskbar.light {
+      background: rgba(243, 246, 250, 0.94);
+      border-top-color: rgba(0, 0, 0, 0.09);
+      color: #18181b;
+    }
+
+    .tb-hint {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .win11-taskbar.light .tb-hint { color: #52525b; }
+
+    .tb-tray {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      flex-shrink: 0;
+    }
+
+    .tray-icons {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 6px;
+    }
+
+    .tray-slot {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3px;
+      border-radius: 4px;
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+    }
+
+    .tray-slot:hover { background: rgba(255, 255, 255, 0.1); }
+    .win11-taskbar.light .tray-slot:hover { background: rgba(0, 0, 0, 0.07); }
+
+    .tray-slot canvas {
+      display: block;
+      image-rendering: pixelated;
+    }
+
+    .tb-clock {
+      text-align: right;
+      line-height: 1.2;
+      font-size: 0.73rem;
+      padding-left: 0.45rem;
+      border-left: 1px solid rgba(128, 128, 128, 0.25);
+    }
+
+    .sandbox-controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 0.6rem;
+    }
+
+    .metric-tile {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      background: var(--raised);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.48rem 0.65rem;
+      font-size: 0.86rem;
+    }
+
+    .metric-tile.is-on {
+      border-color: var(--tile-color, var(--signal));
+      background: #22262e;
+    }
+
+    .metric-tile label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      cursor: pointer;
+      flex: 1;
+      font-weight: 600;
+    }
+
+    .swatch-input {
+      width: 24px;
+      height: 22px;
+      padding: 0;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .sandbox-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+    }
+
+    .sandbox-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .tooltip-readout {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+    }
+
+    /* Footprint comparison bars */
+    .bench-list {
+      display: grid;
+      gap: 0.7rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem;
+      margin-bottom: 1rem;
+    }
+
+    .bench-row {
+      display: grid;
+      grid-template-columns: 165px 1fr 110px;
+      align-items: center;
+      gap: 0.85rem;
+      font-size: 0.88rem;
+    }
+
+    .bench-name { font-weight: 600; }
+    .bench-name.highlight { color: var(--signal); }
+
+    .bench-track {
+      height: 10px;
+      border-radius: 99px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .bench-fill {
+      height: 100%;
+      border-radius: 99px;
+      background: #52525b;
+      width: var(--w, 10%);
+    }
+
+    .bench-fill.highlight { background: var(--signal); }
+    .bench-fill.heavy { background: #ef4444; }
+
+    .bench-val {
+      text-align: right;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+    }
+
+    .cmd-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-top: 0.7rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.45rem 0.65rem;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.78rem;
+      overflow-x: auto;
+    }
+
+    .cmd-box code {
+      background: transparent;
+      border: 0;
+      padding: 0;
+      white-space: nowrap;
+    }
+
+    .copy-btn {
+      background: var(--raised);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 0.25rem 0.6rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .copy-btn:hover { background: #2f2f37; }
+
+    /* Accordion FAQ */
+    .accordion { display: grid; gap: 0.6rem; }
+
+    .accordion details {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+
+    .accordion summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      padding: 0.9rem 1.1rem;
+      font-weight: 600;
+      font-size: 0.93rem;
+      cursor: pointer;
+    }
+
+    .accordion summary::-webkit-details-marker { display: none; }
+
+    .accordion summary::before {
+      content: "";
+      inline-size: 0.9em;
+      block-size: 0.9em;
+      flex-shrink: 0;
+      background-color: var(--signal);
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/sv%3E") no-repeat center / contain;
+      rotate: -90deg;
+    }
+
+    .accordion details[open] > summary::before { rotate: 0deg; }
+    .accordion summary:hover { background: var(--raised); }
+
+    .accordion details::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      contain: layout;
+    }
+
+    .accordion details:not([open])::details-content { block-size: 0; }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .accordion summary::before { transition: rotate 0.2s ease; }
+      .accordion details::details-content {
+        transition: block-size, content-visibility, display;
+        transition-duration: 0.24s;
+        transition-timing-function: ease-in-out;
+        transition-behavior: allow-discrete;
+      }
+    }
+
+    .faq-body {
+      padding: 0 1.1rem 1rem 2.6rem;
+      color: var(--text-secondary);
+      font-size: 0.91rem;
+    }
+
+    .faq-body p { margin: 0; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 1.8rem 0 2.8rem;
+      color: var(--text-muted);
+      font-size: 0.84rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+
+    footer a { color: var(--text-secondary); }
+
+    @media (max-width: 640px) {
+      .nav-links { display: none; }
+      .bench-row { grid-template-columns: 120px 1fr 78px; gap: 0.5rem; }
+      .tb-hint { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="#">
+        <img src="logo.png" alt="" width="26" height="26" />
+        <span>systracker</span>
+      </a>
+      <nav aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="#features">Features</a></li>
+          <li><a href="#sandbox">Tray Sandbox</a></li>
+          <li><a href="#footprint">Footprint</a></li>
+          <li><a href="#setup">Setup</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li><a href="https://github.com/mayberozolsky/systracker">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-copy">
+          <h1>See what's eating your PC and how hot it runs — without the 300 MB bloat.</h1>
+          <p class="lead">
+            Task Manager skips hardware temps, and heavy gaming suites chew through RAM just sitting idle.
+            <strong>systracker</strong> puts live CPU, RAM, GPU, Core/Hotspot temps, grouped processes, and customizable RGB taskbar numbers into one quiet ~16 MB Windows 11 app.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="https://github.com/mayberozolsky/systracker/releases/latest">Download v1.3.1 (Windows x64)</a>
+            <a class="btn btn-secondary" href="https://github.com/mayberozolsky/systracker">GitHub Repo</a>
+          </div>
+          <div class="meta-line">Setup installer &amp; portable .zip · SHA-256 auto-updates · MIT · ~16 MB RAM · no telemetry</div>
+        </div>
+
+        <div class="showcase">
+          <div class="showcase-bar">
+            <div class="showcase-tabs" role="tablist" aria-label="Application Views">
+              <button type="button" class="tab-btn" role="tab" aria-selected="true"
+                data-img="screenshot.png" data-w="1020" data-h="780" data-mode="is-full"
+                data-caption="Live 60s performance graphs, Core/Hotspot/Mem temps, and expandable Task Manager-style app grouping"
+                data-alt="systracker main Windows 11 monitor window">Main Window</button>
+              <button type="button" class="tab-btn" role="tab" aria-selected="false"
+                data-img="settings.png" data-w="294" data-h="555" data-mode="is-compact"
+                data-caption="Dark Fluent settings popover with multi-icon taskbar checkboxes, RGB color pickers, auto-start, and update checks"
+                data-alt="systracker Settings popover with RGB taskbar swatches">Settings &amp; RGB</button>
+              <button type="button" class="tab-btn" role="tab" aria-selected="false"
+                data-img="widget.png" data-w="352" data-h="33" data-mode="is-compact"
+                data-caption="Optional always-on-top bottom-right pill — click the arrow or double-click to toggle the full window"
+                data-alt="systracker bottom-right Corner Mini Widget">Mini Widget</button>
+            </div>
+            <span class="showcase-caption" id="showcase-caption">Live 60s performance graphs, Core/Hotspot/Mem temps, and expandable Task Manager-style app grouping</span>
+          </div>
+          <div class="showcase-stage">
+            <img id="showcase-img" class="is-full" src="screenshot.png"
+              alt="systracker main Windows 11 monitor window"
+              width="1020" height="780" fetchpriority="high" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <h2>Everything you actually check, nothing you don't</h2>
+        <p class="section-sub">Built to sit quietly in your taskbar all day and open instantly when a fan ramps up or a browser tab goes rogue.</p>
+        <div class="grid-3">
+          <article class="card">
+            <h3>Real Core &amp; Hotspot temps</h3>
+            <p>Shows CPU Core/Tdie and Max temp alongside GPU Core, Hotspot, and Memory temps plus VRAM — bundled with <code>LibreHardwareMonitorLib</code> so GPUs work out of the box.</p>
+          </article>
+          <article class="card">
+            <h3>Multi-icon RGB taskbar meters</h3>
+            <p>Pin any mix of CPU °C, CPU %, RAM %, GPU °C, Hotspot °C, and GPU % next to your clock in razor-sharp 16×16 bold pixels. Color each one with your own RGB palette.</p>
+          </article>
+          <article class="card">
+            <h3>Task Manager-style grouping</h3>
+            <p>Rolls noisy multi-process apps like Firefox or Steam into one row with combined totals and uptime. Double-click any group to expand every individual PID.</p>
+          </article>
+          <article class="card">
+            <h3>Corner Mini Widget</h3>
+            <p>Toggle a tiny draggable bar docked right above your clock showing live CPU, RAM, and GPU Core/Hotspot. Double-click or hit the corner arrow to toggle the full window.</p>
+          </article>
+          <article class="card">
+            <h3>Everyday QOL baked in</h3>
+            <p><code>Ctrl+F</code> instant search, <code>Space</code> to pause a jumping list, right-click to End Task or Open File Location, refresh-rate presets, and elevated auto-start minimized.</p>
+          </article>
+          <article class="card">
+            <h3>Setup, portable &amp; self-updating</h3>
+            <p>Grab the clean Inno Setup installer or the transparent portable <code>.zip</code>. Checks GitHub Releases, verifies <code>SHA256SUMS.txt</code>, and updates itself when you say yes.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="sandbox">
+      <div class="container">
+        <h2>Try the RGB taskbar icons</h2>
+        <p class="section-sub">Toggle metrics on or off and click any color swatch — this uses the exact same 7×13 16×16 pixel font that systracker draws in your Windows 11 taskbar.</p>
+
+        <div class="sandbox">
+          <div class="taskbar-stage" id="tb-stage">
+            <div class="mini-pill-preview" aria-label="Corner Mini Widget live preview">
+              <span><span class="lbl">CPU</span><span id="mw-cpu" style="color: var(--signal);">14% 52°</span></span>
+              <span class="sep">│</span>
+              <span><span class="lbl">RAM</span><span id="mw-ram" style="color: var(--purple);">38%</span></span>
+              <span class="sep">│</span>
+              <span><span class="lbl">GPU</span><span id="mw-gpu" style="color: var(--green);">8% 36°/58°</span></span>
+            </div>
+
+            <div class="win11-taskbar" id="win11-tb">
+              <span class="tb-hint" id="tray-tip">Hover any taskbar number to preview its live tooltip</span>
+              <div class="tb-tray">
+                <div class="tray-icons" id="tray-icons" aria-label="Simulated Windows 11 notification area icons"></div>
+                <div class="tb-clock">
+                  <div id="tb-time">04:30</div>
+                  <div id="tb-date">2027-01-02</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sandbox-controls" id="metric-controls"></div>
+
+          <div class="sandbox-bar">
+            <div class="sandbox-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-idle">Idle Load</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-game">Gaming Load</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-theme">Light / Dark Taskbar</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-reset">Reset Colors</button>
+            </div>
+            <span class="tooltip-readout" id="sandbox-note">Active icons: 3 · native 16×16 pixels</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="footprint">
+      <div class="container">
+        <h2>How light is it, really?</h2>
+        <p class="section-sub">Measured steady-state on Windows 11 (Ryzen 5 5600, 32 GB RAM, RX 7800 XT) with ~230 running processes.</p>
+
+        <div class="bench-list" aria-label="Active RAM footprint comparison">
+          <div class="bench-row">
+            <span class="bench-name highlight">systracker (minimized)</span>
+            <div class="bench-track"><div class="bench-fill highlight" style="--w: 4%;"></div></div>
+            <span class="bench-val">~12.6 MB</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name highlight">systracker (window)</span>
+            <div class="bench-track"><div class="bench-fill highlight" style="--w: 5.5%;"></div></div>
+            <span class="bench-val">~16 MB · 0.25% CPU</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">Process Explorer</span>
+            <div class="bench-track"><div class="bench-fill" style="--w: 11%;"></div></div>
+            <span class="bench-val">15 – 40 MB</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">Task Manager</span>
+            <div class="bench-track"><div class="bench-fill" style="--w: 17%;"></div></div>
+            <span class="bench-val">20 – 60 MB</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">HWiNFO64</span>
+            <div class="bench-track"><div class="bench-fill" style="--w: 20%;"></div></div>
+            <span class="bench-val">30 – 70 MB</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">NZXT CAM</span>
+            <div class="bench-track"><div class="bench-fill heavy" style="--w: 92%;"></div></div>
+            <span class="bench-val">150 – 400+ MB</span>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <h3>Single-syscall process list</h3>
+            <p>Reads all ~230 processes in one 64-bit <code>NtQuerySystemInformation</code> call (~1.5 ms) instead of opening handles one-by-one (~175 ms).</p>
+          </article>
+          <article class="card">
+            <h3>Zero-dependency Win32 tray</h3>
+            <p>Draws every live taskbar icon directly with Win32 <code>CreateIconIndirect</code> — no Pillow, no pystray, no GDI leaks, and zero redraws when a number hasn't changed.</p>
+          </article>
+          <article class="card">
+            <h3>In-place UI updates</h3>
+            <p>Pre-allocated table rows and canvas graphs update only what changed, pause redraws when hidden, and trim cold startup pages once after boot.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="setup">
+      <div class="container">
+        <h2>Up and running in 30 seconds</h2>
+        <p class="section-sub">No Python required — just grab the installer or portable zip from Releases.</p>
+        <div class="grid-3">
+          <div class="card">
+            <span class="step-label">01</span>
+            <h3>Install or unzip</h3>
+            <p>Run <code>systracker-v1.3.1-setup.exe</code> for a standard install (with clean uninstaller), or extract the portable <code>.zip</code> anywhere and launch <code>systracker.exe</code>.</p>
+          </div>
+          <div class="card">
+            <span class="step-label">02</span>
+            <h3>Enable CPU temp (optional)</h3>
+            <p>GPU Core, Hotspot, and Memory temps work right away. For CPU temp on modern AMD/Intel CPUs, run as admin and install open-source <strong>PawnIO</strong> once:</p>
+            <div class="cmd-box">
+              <code id="pawnio-cmd">winget install -e --id namazso.PawnIO</code>
+              <button type="button" class="copy-btn" id="btn-copy">Copy</button>
+            </div>
+          </div>
+          <div class="card">
+            <span class="step-label">03</span>
+            <h3>Customize &amp; forget</h3>
+            <p>Hit <strong>⚙</strong> in the top-right to toggle your taskbar icons, pick your RGB colors, and switch <strong>Start with Windows → Minimized</strong>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" aria-labelledby="faq-heading">
+      <div class="container">
+        <h2 id="faq-heading">FAQ</h2>
+        <div class="accordion">
+          <details name="faq">
+            <summary>Why does CPU temperature need Admin and PawnIO?</summary>
+            <div class="faq-body">
+              <p>Windows doesn't expose modern AMD Ryzen or Intel Core thermal registers to unprivileged apps. <code>LibreHardwareMonitorLib</code> reads them through the open-source PawnIO driver with admin privileges. If you decline the UAC prompt, everything else (GPU Core/Hotspot/Mem temps, VRAM, CPU/RAM/GPU usage, and processes) still runs normally.</p>
+            </div>
+          </details>
+          <details name="faq">
+            <summary>Why did Windows SmartScreen say "Windows protected your PC"?</summary>
+            <div class="faq-body">
+              <p>Code-signing certificates cost hundreds of dollars a year, so unsigned indie apps trigger SmartScreen until enough people download them. Every release ships with <code>SHA256SUMS.txt</code>, the full source code is right here on GitHub, and you can build the exact same Setup and Portable ZIP yourself with <code>.\build_release.ps1</code>.</p>
+            </div>
+          </details>
+          <details name="faq">
+            <summary>How does auto-updating work?</summary>
+            <div class="faq-body">
+              <p>Three seconds after launch, systracker checks GitHub's latest release API (you can turn this off in ⚙ Settings or check manually anytime). If a newer version exists, it shows the changelog and asks first. When you click <strong>Update Now</strong>, it verifies the download against <code>SHA256SUMS.txt</code> and either runs the new installer or hot-swaps the portable folder cleanly.</p>
+            </div>
+          </details>
+          <details name="faq">
+            <summary>Does systracker phone home or collect telemetry?</summary>
+            <div class="faq-body">
+              <p>No. The only network request systracker ever makes is checking <code>api.github.com</code> for a newer release when update checks are enabled. No analytics, no accounts, no ads.</p>
+            </div>
+          </details>
+          <details name="faq">
+            <summary>What hardware is supported?</summary>
+            <div class="faq-body">
+              <p>64-bit Windows 10 and Windows 11 with AMD, NVIDIA, or Intel GPUs and modern AMD Ryzen or Intel Core CPUs. Per-process GPU usage works across all WDDM 2.0+ graphics cards via Windows Performance Counters.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container">
+    <span>systracker · MIT License</span>
+    <span>
+      Built with <a href="https://github.com/LibreHardwareMonitor/LibreHardwareMonitor">LibreHardwareMonitor</a>
+      &amp; <a href="https://github.com/rdbende/Sun-Valley-ttk-theme">sv-ttk</a>
+      · More by mayberozolsky: <a href="https://mayberozolsky.github.io/StickDriftGuard/">StickDriftGuard</a>
+    </span>
+  </footer>
+
+  <script>
+    // 1. Showcase screenshot tabs
+    const showcaseImg = document.getElementById('showcase-img');
+    const showcaseCaption = document.getElementById('showcase-caption');
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.setAttribute('aria-selected', 'false'));
+        btn.setAttribute('aria-selected', 'true');
+        showcaseImg.src = btn.dataset.img;
+        showcaseImg.alt = btn.dataset.alt;
+        showcaseImg.width = Number(btn.dataset.w);
+        showcaseImg.height = Number(btn.dataset.h);
+        showcaseImg.className = btn.dataset.mode;
+        showcaseCaption.textContent = btn.dataset.caption;
+      });
+    });
+
+    // 2. Copy PawnIO winget command
+    const copyBtn = document.getElementById('btn-copy');
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(document.getElementById('pawnio-cmd').textContent);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1600);
+      } catch {
+        copyBtn.textContent = 'Select & copy';
+      }
+    });
+
+    // 3. Exact 7x13 pixel font from tray.py for authentic 16x16 taskbar icon preview
+    const FONT_7X13 = {
+      '0': ['0111110','1111111','1100011','1100011','1100011','1100011','1100011','1100011','1100011','1100011','1100011','1111111','0111110'],
+      '1': ['0001100','0011100','0111100','0001100','0001100','0001100','0001100','0001100','0001100','0001100','0001100','0111111','0111111'],
+      '2': ['0111110','1111111','1100011','0000011','0000110','0001100','0011000','0110000','1100000','1100000','1100000','1111111','1111111'],
+      '3': ['0111110','1111111','1100011','0000011','0000011','0011110','0011110','0000011','0000011','0000011','1100011','1111111','0111110'],
+      '4': ['0001110','0011110','0110110','1100110','1100110','1100110','1111111','1111111','0000110','0000110','0000110','0000110','0000110'],
+      '5': ['1111111','1111111','1100000','1100000','1111110','1111111','0000011','0000011','0000011','0000011','1100011','1111111','0111110'],
+      '6': ['0011110','0111110','1100000','1100000','1100000','1111110','1111111','1100011','1100011','1100011','1100011','1111111','0111110'],
+      '7': ['1111111','1111111','0000011','0000011','0000110','0000110','0001100','0001100','0011000','0011000','0011000','0011000','0011000'],
+      '8': ['0111110','1111111','1100011','1100011','1100011','0111110','0111110','1100011','1100011','1100011','1100011','1111111','0111110'],
+      '9': ['0111110','1111111','1100011','1100011','1100011','1111111','0111111','0000011','0000011','0000011','0000110','0111110','0111100'],
+      '-': ['0000000','0000000','0000000','0000000','0000000','1111110','1111110','0000000','0000000','0000000','0000000','0000000','0000000'],
+    };
+
+    const DEFAULTS = [
+      { key: 'cpu_temp', label: 'CPU °C',     full: 'CPU Temp',    unit: '°C', color: '#4cc2ff', on: true },
+      { key: 'cpu',      label: 'CPU %',      full: 'CPU Usage',   unit: '%',  color: '#6ef07a', on: false },
+      { key: 'ram',      label: 'RAM %',      full: 'RAM Usage',   unit: '%',  color: '#c08bff', on: true },
+      { key: 'gpu_temp', label: 'GPU °C',     full: 'GPU Core',    unit: '°C', color: '#2dd4bf', on: false },
+      { key: 'gpu_hot',  label: 'Hotspot °C', full: 'GPU Hotspot', unit: '°C', color: '#ff9f43', on: true },
+      { key: 'gpu',      label: 'GPU %',      full: 'GPU Usage',   unit: '%',  color: '#f472b6', on: false },
+    ];
+
+    const state = DEFAULTS.map(m => ({ ...m }));
+    let readings = { cpu_temp: 52, cpu: 14, ram: 38, gpu_temp: 36, gpu_hot: 58, gpu: 8 };
+
+    const controlsEl = document.getElementById('metric-controls');
+    const trayIconsEl = document.getElementById('tray-icons');
+    const trayTipEl = document.getElementById('tray-tip');
+    const noteEl = document.getElementById('sandbox-note');
+    const tbEl = document.getElementById('win11-tb');
+    const stageEl = document.getElementById('tb-stage');
+
+    function drawTrayBadge(canvas, text, hexColor) {
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, 16, 16);
+      const clean = String(text).slice(0, 2);
+      const glyphs = [...clean].map(ch => FONT_7X13[ch] || FONT_7X13['-']);
+      const mask = Array.from({ length: 16 }, () => Array(16).fill(false));
+      const gap = 2;
+      const totalW = glyphs.length * 7 + gap * Math.max(0, glyphs.length - 1);
+      let cx = Math.max(0, Math.floor((16 - totalW) / 2));
+      const oy = 1;
+
+      for (const gl of glyphs) {
+        for (let ry = 0; ry < 13; ry++) {
+          for (let rx = 0; rx < 7; rx++) {
+            if (gl[ry][rx] === '1' && cx + rx < 16 && oy + ry < 16) {
+              mask[oy + ry][cx + rx] = true;
+            }
+          }
+        }
+        cx += 7 + gap;
+      }
+
+      ctx.fillStyle = 'rgba(10, 10, 10, 0.92)';
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          if (mask[y][x] && x + 1 < 16 && y + 1 < 16 && !mask[y + 1][x + 1]) {
+            ctx.fillRect(x + 1, y + 1, 1, 1);
+          }
+        }
+      }
+      ctx.fillStyle = hexColor;
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          if (mask[y][x]) ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }
+
+    function renderTray() {
+      trayIconsEl.innerHTML = '';
+      const active = state.filter(m => m.on);
+      if (active.length === 0) {
+        const slot = document.createElement('button');
+        slot.type = 'button';
+        slot.className = 'tray-slot';
+        slot.setAttribute('aria-label', 'systracker app icon');
+        const img = document.createElement('img');
+        img.src = 'logo.png';
+        img.width = 16;
+        img.height = 16;
+        img.alt = '';
+        slot.appendChild(img);
+        slot.addEventListener('mouseenter', () => {
+          trayTipEl.textContent = `systracker — CPU ${readings.cpu}% · RAM ${readings.ram}% · GPU ${readings.gpu}%`;
+        });
+        trayIconsEl.appendChild(slot);
+      } else {
+        for (const m of active) {
+          const slot = document.createElement('button');
+          slot.type = 'button';
+          slot.className = 'tray-slot';
+          slot.setAttribute('aria-label', `${m.full}: ${readings[m.key]}${m.unit}`);
+          const c = document.createElement('canvas');
+          c.width = 16;
+          c.height = 16;
+          c.style.width = '18px';
+          c.style.height = '18px';
+          drawTrayBadge(c, readings[m.key], m.color);
+          slot.appendChild(c);
+          slot.addEventListener('mouseenter', () => {
+            trayTipEl.textContent = `${m.full}: ${readings[m.key]}${m.unit}  |  CPU ${readings.cpu}% · RAM ${readings.ram}% · GPU ${readings.gpu}%`;
+          });
+          trayIconsEl.appendChild(slot);
+        }
+      }
+
+      document.getElementById('mw-cpu').textContent = `${readings.cpu}% ${readings.cpu_temp}°`;
+      document.getElementById('mw-ram').textContent = `${readings.ram}%`;
+      document.getElementById('mw-gpu').textContent = `${readings.gpu}% ${readings.gpu_temp}°/${readings.gpu_hot}°`;
+      noteEl.textContent = active.length
+        ? `Active icons: ${active.length} · pixel-exact 16×16 tray digits`
+        : 'All meters off · falls back to systracker app icon';
+    }
+
+    function buildControls() {
+      controlsEl.innerHTML = '';
+      state.forEach((m) => {
+        const tile = document.createElement('div');
+        tile.className = 'metric-tile' + (m.on ? ' is-on' : '');
+        tile.style.setProperty('--tile-color', m.color);
+
+        const lbl = document.createElement('label');
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = m.on;
+        chk.addEventListener('change', () => {
+          m.on = chk.checked;
+          tile.classList.toggle('is-on', m.on);
+          renderTray();
+        });
+        lbl.appendChild(chk);
+        lbl.appendChild(document.createTextNode(m.label));
+
+        const picker = document.createElement('input');
+        picker.type = 'color';
+        picker.className = 'swatch-input';
+        picker.value = m.color;
+        picker.setAttribute('aria-label', `RGB color for ${m.full}`);
+        picker.addEventListener('input', () => {
+          m.color = picker.value;
+          tile.style.setProperty('--tile-color', m.color);
+          renderTray();
+        });
+
+        tile.appendChild(lbl);
+        tile.appendChild(picker);
+        controlsEl.appendChild(tile);
+      });
+    }
+
+    document.getElementById('btn-idle').addEventListener('click', () => {
+      readings = { cpu_temp: 44, cpu: 6, ram: 34, gpu_temp: 33, gpu_hot: 54, gpu: 3 };
+      renderTray();
+    });
+    document.getElementById('btn-game').addEventListener('click', () => {
+      readings = { cpu_temp: 71, cpu: 58, ram: 64, gpu_temp: 68, gpu_hot: 86, gpu: 98 };
+      renderTray();
+    });
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      tbEl.classList.toggle('light');
+      stageEl.classList.toggle('light-wall');
+    });
+    document.getElementById('btn-reset').addEventListener('click', () => {
+      DEFAULTS.forEach((d, i) => { state[i].color = d.color; });
+      buildControls();
+      renderTray();
+    });
+
+    // Keep clock fresh using user's locale
+    function tickClock() {
+      const now = new Date();
+      document.getElementById('tb-time').textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      document.getElementById('tb-date').textContent = now.toLocaleDateString([], { year: 'numeric', month: '2-digit', day: '2-digit' });
+    }
+    tickClock();
+    setInterval(tickClock, 30000);
+
+    buildControls();
+    renderTray();
+  </script>
+</body>
+</html>
